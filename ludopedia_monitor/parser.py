@@ -52,7 +52,7 @@ def _contem_termo(alvo_norm: str, termo: str) -> bool:
 
 
 def parse_preco_brl(texto: str) -> Optional[float]:
-    """Converte strings como 'R$ 586,30' ou '1.250,00' para float."""
+    """Converte strings como 'R$ 69,99' ou '1.250,00' para float."""
     if not texto or contem_template_nao_renderizado(texto):
         return None
     limpo = normalizar_texto(texto)
@@ -90,15 +90,20 @@ def motivo_rejeicao_jogo_base(
         if _contem_termo(titulo_norm, termo):
             return f"acessorio_ou_nao_base:{termo}"
 
-    if titulo_norm.startswith(f"{jogo_norm}:"):
-        return "subtitulo_com_dois_pontos"
-
     if jogo_norm not in titulo_norm:
         return "nome_jogo_ausente_no_titulo"
 
     padrao_exato = rf"(?<!\w){re.escape(jogo_norm)}(?!\w)"
     if not re.search(padrao_exato, titulo_norm):
         return "casamento_parcial_nome_jogo"
+
+    # Se houver complemento após o nome do jogo (ex.: "Dobro: Pixar - Os Incríveis"),
+    # rejeita quando houver separador de subtítulo/expansão ou palavras extras não previstas
+    sufixo = re.sub(padrao_exato, "", titulo_norm, count=1).strip(" -–—:/|")
+    if sufixo:
+        if re.search(r"[-–—:/|]", titulo_norm[len(jogo_norm) :]):
+            return f"complemento_no_titulo:{sufixo}"
+        return f"palavras_extras_no_titulo:{sufixo}"
 
     for termo in SUBTITLE_NON_BASE_KEYWORDS:
         if _contem_termo(sub_norm, termo):
@@ -110,6 +115,37 @@ def motivo_rejeicao_jogo_base(
 def eh_jogo_base(nome_jogo: str, titulo_anuncio: str, subtitulo: str) -> bool:
     """Retorna True apenas se o anúncio parecer ser o jogo base."""
     return motivo_rejeicao_jogo_base(nome_jogo, titulo_anuncio, subtitulo) is None
+
+
+def eh_anuncio_nao_base_pela_pagina(html_anuncio: str) -> Optional[str]:
+    """
+    Inspeciona o HTML da página do anúncio (/produto/...) para detectar indícios
+    de expansão, promo pack ou acessório. Retorna o motivo se não for jogo base.
+    """
+    if not html_anuncio:
+        return None
+
+    soup = BeautifulSoup(html_anuncio, "html.parser")
+    texto = normalizar_chave(soup.get_text(" ", strip=True))
+
+    indicadores_pagina = (
+        "expansao",
+        "expansão",
+        "promo pack",
+        "promocional",
+        "acessorio",
+        "acessório",
+        "e necessario para jogar",
+        "é necessário para jogar",
+        "requer o jogo base",
+        "nao acompanha o jogo",
+        "não acompanha o jogo",
+    )
+    for termo in indicadores_pagina:
+        if _contem_termo(texto, termo):
+            return f"pagina_anuncio:{termo}"
+
+    return None
 
 
 def classificar_condicao(condicao_badge: str, subtitulo: str, titulo: str) -> str:
@@ -161,10 +197,13 @@ def parse_ofertas_html(
                 print(f"[SKIP jogo_base ({motivo})] {nome_jogo}: titulo='{titulo}'")
             continue
 
-        preco = parse_preco_brl(el_preco.get_text(" ", strip=True) if el_preco else "")
+        preco_raw = el_preco.get_text(" ", strip=True) if el_preco else ""
+        preco = parse_preco_brl(preco_raw)
         if preco is None:
             if debug:
-                print(f"[SKIP preco_invalido] {nome_jogo}: titulo='{titulo}'")
+                print(
+                    f"[SKIP preco_invalido] {nome_jogo}: titulo='{titulo}' preco_raw='{preco_raw}'"
+                )
             continue
 
         cond_badge = normalizar_texto(el_cond.get_text(" ", strip=True)) if el_cond else ""

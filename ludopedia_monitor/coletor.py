@@ -12,10 +12,11 @@ from config import (
     DELAY_MAX_SEGUNDOS,
     DELAY_MIN_SEGUNDOS,
     HEADERS,
+    ORDENACAO_LOJA,
     ROTA_LOJA_BG,
 )
 from jogos import ItemJogo
-from parser import Oferta, parse_ofertas_html
+from parser import Oferta, eh_anuncio_nao_base_pela_pagina, parse_ofertas_html
 
 try:
     from playwright.sync_api import sync_playwright
@@ -26,7 +27,7 @@ except ImportError:
 
 
 def montar_url_loja(
-    nome_jogo: str, ordenacao: str = "P", log_url: bool = True
+    nome_jogo: str, ordenacao: str = ORDENACAO_LOJA, log_url: bool = True
 ) -> str:
     """Monta a URL da loja de BoardGames da Ludopedia filtrando pelo nome do jogo em `q`."""
     params = {
@@ -48,12 +49,40 @@ def resolver_url_jogo(
         if log_url:
             print(f"[URL] {nome_jogo} -> {url_alvo}")
         return url_alvo
-    return montar_url_loja(nome_jogo, ordenacao="P", log_url=log_url)
+    return montar_url_loja(nome_jogo, ordenacao=ORDENACAO_LOJA, log_url=log_url)
 
 
 def dormir_entre_requisicoes() -> None:
     """Aguarda um intervalo aleatório entre chamadas."""
     time.sleep(random.uniform(DELAY_MIN_SEGUNDOS, DELAY_MAX_SEGUNDOS))
+
+
+def _filtrar_ofertas_validando_pagina_playwright(
+    page, nome_jogo: str, ofertas: list[Oferta], timeout_ms: int = 25000
+) -> list[Oferta]:
+    """
+    Valida os candidatos em ordem de menor preço abrindo a página do anúncio
+    quando necessário para descartar expansões ou promo packs.
+    """
+    for oferta in ofertas:
+        if "/produto/" not in oferta.url:
+            return [oferta]
+
+        try:
+            page.goto(oferta.url, wait_until="domcontentloaded", timeout=timeout_ms)
+            page.wait_for_timeout(1200)
+            motivo_pagina = eh_anuncio_nao_base_pela_pagina(page.content())
+            if motivo_pagina is None:
+                return [oferta]
+            print(
+                f"[SKIP {motivo_pagina}] {nome_jogo}: "
+                f"titulo='{oferta.titulo_anuncio}' url='{oferta.url}'"
+            )
+        except Exception as exc:
+            print(f"[AVISO pagina_anuncio] {nome_jogo}: {exc}")
+            return [oferta]
+
+    return []
 
 
 def buscar_ofertas_requests(
@@ -77,7 +106,7 @@ def buscar_ofertas_requests(
 
 
 def buscar_ofertas_playwright(
-    jogos: list[ItemJogo], timeout_ms: int = 30000
+    jogos: list[ItemJogo], timeout_ms: int = 35000, validar_anuncio: bool = True
 ) -> dict[str, list[Oferta]]:
     """Coleta ofertas renderizando a página real no Chromium via Playwright."""
     if not PLAYWRIGHT_DISPONIVEL:
@@ -103,18 +132,25 @@ def buscar_ofertas_playwright(
                     page.wait_for_selector(".grid-loja .produto, div.produto", timeout=15000)
                     page.wait_for_function(
                         """() => {
-                            const cards = document.querySelectorAll('.grid-loja .produto, div.produto');
+                            const cards = Array.from(document.querySelectorAll('.grid-loja .produto, div.produto'));
                             if (!cards.length) return false;
-                            const txt = cards[0].innerText || '';
-                            return !txt.includes('{{') && txt.includes('R$');
+                            return cards.some(c => {
+                                const txt = c.innerText || '';
+                                return !txt.includes('{{') && txt.includes('R$');
+                            });
                         }""",
-                        timeout=15000,
+                        timeout=18000,
                     )
+                    page.wait_for_timeout(1000)
                 except Exception:
-                    page.wait_for_timeout(2000)
+                    page.wait_for_timeout(2500)
 
-                html = page.content()
-                resultados[nome] = parse_ofertas_html(html, nome, url, debug=True)
+                ofertas = parse_ofertas_html(page.content(), nome, url, debug=True)
+                if validar_anuncio and ofertas:
+                    ofertas = _filtrar_ofertas_validando_pagina_playwright(
+                        page, nome, ofertas, timeout_ms=timeout_ms
+                    )
+                resultados[nome] = ofertas
             except Exception as exc:
                 print(f"[{nome}] Erro no Playwright: {exc}")
                 resultados[nome] = []

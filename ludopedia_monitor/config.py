@@ -6,6 +6,9 @@ USAR_PLAYWRIGHT: bool = True
 # Rota base para BoardGames na loja ("/loja/bg" ou "/loja")
 ROTA_LOJA_BG: str = "/loja/bg"
 
+# Ordenação padrão na loja ("P" ou "V")
+ORDENACAO_LOJA: str = "P"
+
 # Caminho de saída do CSV com os menores preços encontrados
 CAMINHO_CSV: Path = Path("saida/precos_ludopedia.csv")
 
@@ -56,7 +59,6 @@ NON_BASE_KEYWORDS: tuple[str, ...] = (
     "marcadores",
     "organizador",
     "organizer",
-    "caixa",
     "bandeja",
     "tambor",
     "miniatura",
@@ -81,7 +83,6 @@ NON_BASE_KEYWORDS: tuple[str, ...] = (
     "acessório",
     "bag",
     "bolsa",
-    "modelo",
 )
 
 # Sinais explícitos no subtítulo de que o anúncio não é o jogo base completo
