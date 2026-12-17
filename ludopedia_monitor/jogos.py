@@ -92,4 +92,8 @@ JOGOS: list[ItemJogo] = [
     {"nome": 'Toy Battle', "url": None},
     {"nome": 'Wingspan', "url": None},
     {"nome": 'Harmonies', "url": None},
+    {"nome": 'Deep Sea Adventure', "url": None},
+    {"nome": 'A Fake Artist Goes to New York', "url": None},
+    {"nome": 'Ticket to Ride NY', "url": None},
+    {"nome": 'Ticket to Ride: New York', "url": None},
 ]

@@ -1,4 +1,5 @@
 import argparse
+import importlib
 from typing import Optional
 
 import requests
@@ -12,7 +13,8 @@ try:
         salvar_csv,
     )
     from .config import CAMINHO_CSV, CAMINHO_DEBUG_HTML, USAR_PLAYWRIGHT
-    from .jogos import JOGOS, ItemJogo
+    from . import jogos as jogos_mod
+    from .jogos import ItemJogo
     from .parser import Oferta, normalizar_chave
 except ImportError:
     from coletor import (
@@ -23,7 +25,8 @@ except ImportError:
         salvar_csv,
     )
     from config import CAMINHO_CSV, CAMINHO_DEBUG_HTML, USAR_PLAYWRIGHT
-    from jogos import JOGOS, ItemJogo
+    import jogos as jogos_mod
+    from jogos import ItemJogo
     from parser import Oferta, normalizar_chave
 
 
@@ -47,7 +50,9 @@ def executar_monitoramento(
     filtro_jogo: Optional[str] = None,
     validar_anuncio: bool = True,
 ) -> list[Oferta]:
-    jogos_alvo: list[ItemJogo] = list(JOGOS)
+    importlib.invalidate_caches()
+    importlib.reload(jogos_mod)
+    jogos_alvo: list[ItemJogo] = list(jogos_mod.JOGOS)
     if filtro_jogo:
         alvo_norm = normalizar_chave(filtro_jogo)
         jogos_alvo = [j for j in jogos_alvo if alvo_norm in normalizar_chave(j["nome"])]

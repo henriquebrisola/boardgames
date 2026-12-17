@@ -171,6 +171,8 @@ def atualizar_jogos_py(
 
     caminho_jogos_py.parent.mkdir(parents=True, exist_ok=True)
     caminho_jogos_py.write_text("\n".join(linhas), encoding="utf-8")
+    importlib.invalidate_caches()
+    importlib.reload(jogos_mod)
     return nova_lista, adicionados
 
 

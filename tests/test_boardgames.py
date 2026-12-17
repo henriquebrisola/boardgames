@@ -5,8 +5,10 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
+import comparar_leiloes
 import comparar_mercados
 from ludopedia_monitor import coletor, parser as lp_parser
+from monitor_leiloes import nerdolada_leiloes
 from monitor_trocas import nerdolada_trocas
 
 
@@ -260,6 +262,139 @@ class TestCompararMercados(unittest.TestCase):
             everdell = next(p for p in pares if p["jogo"] == "Everdell")
             self.assertEqual(harmonies["outlier"], "placeholder")
             self.assertEqual(everdell["outlier"], "")
+            self.assertTrue(out_csv.exists())
+
+
+class TestNerdoladaLeiloes(unittest.TestCase):
+    def test_parse_leiloes_html_ordena_por_expiracao_e_filtra_encerrados(self):
+        html = """
+        <div>
+          <div class="leilao-card" data-fim="2026-12-18T22:00:00">
+            <a href="/leiloes/dobro-5">
+              <div class="leilao-card-condicao">Novo</div>
+              <h4>Dobro</h4>
+              <div>Lance inicial: 🪙 10</div>
+              <div>Seja o primeiro a dar lance!</div>
+              <div class="leilao-countdown" data-fim="2026-12-18T22:00:00">--</div>
+            </a>
+          </div>
+          <div class="leilao-card" data-fim="2026-12-16T22:00:00">
+            <a href="/leiloes/flip-7-39">
+              <div class="leilao-card-condicao">Usado</div>
+              <h4>Flip 7</h4>
+              <div>🪙 150</div>
+              <div>9 lance(s)</div>
+              <div class="leilao-countdown" data-fim="2026-12-16T22:00:00">--</div>
+            </a>
+          </div>
+          <div class="leilao-card" data-fim="2026-12-17T22:00:00">
+            <a href="/leiloes/ouch">
+              <div class="leilao-card-condicao">Novo</div>
+              <h4>Ouch!</h4>
+              <div>🪙 100</div>
+              <div>4 lance(s)</div>
+              <div class="leilao-countdown" data-fim="2026-12-17T22:00:00">--</div>
+            </a>
+          </div>
+          <div class="leilao-card" data-fim="2026-12-17T22:00:00">
+            <a href="/leiloes/insert-1">
+              <div class="leilao-card-condicao">Novo</div>
+              <h4>Insert 3D Ouch!</h4>
+              <div>🪙 20</div>
+              <div class="leilao-countdown" data-fim="2026-12-17T22:00:00">--</div>
+            </a>
+          </div>
+        </div>
+        """
+        agora = datetime(2026, 12, 16, 22, 45, 0)
+        ativos = nerdolada_leiloes.parse_leiloes_html(html, agora=agora)
+        self.assertEqual([a.jogo for a in ativos], ["Ouch!", "Dobro"])
+        self.assertEqual(ativos[0].lances, 4)
+        self.assertEqual(ativos[1].lances, 0)
+        self.assertEqual(ativos[1].lance_nerdoletas, 10)
+
+        todos = nerdolada_leiloes.parse_leiloes_html(
+            html, agora=agora, incluir_encerrados=True
+        )
+        self.assertEqual([a.jogo for a in todos], ["Flip 7", "Ouch!", "Dobro"])
+        self.assertEqual(todos[0].status, "encerrado")
+
+    def test_comparar_leiloes_ordena_por_expiracao(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            leiloes_csv = tmp_path / "leiloes.csv"
+            lp_csv = tmp_path / "lp.csv"
+            out_csv = tmp_path / "comp_leiloes.csv"
+
+            with leiloes_csv.open("w", encoding="utf-8", newline="") as f:
+                w = csv.DictWriter(
+                    f, fieldnames=nerdolada_leiloes.CAMPOS_CSV_LEILOES
+                )
+                w.writeheader()
+                w.writerow(
+                    {
+                        "jogo": "Everdell",
+                        "lance_nerdoletas": "1000",
+                        "lances": "5",
+                        "condicao": "novo",
+                        "expira_em": "2026-12-19T22:00:00",
+                        "status": "ativo",
+                        "url": "u2",
+                    }
+                )
+                w.writerow(
+                    {
+                        "jogo": "Ouch!",
+                        "lance_nerdoletas": "100",
+                        "lances": "4",
+                        "condicao": "novo",
+                        "expira_em": "2026-12-17T22:00:00",
+                        "status": "ativo",
+                        "url": "u1",
+                    }
+                )
+
+            with lp_csv.open("w", encoding="utf-8", newline="") as f:
+                w = csv.DictWriter(
+                    f,
+                    fieldnames=[
+                        "jogo",
+                        "preco",
+                        "condicao",
+                        "titulo_anuncio",
+                        "subtitulo",
+                        "url",
+                    ],
+                )
+                w.writeheader()
+                w.writerow(
+                    {
+                        "jogo": "Ouch!",
+                        "preco": "44.44",
+                        "condicao": "usado",
+                        "titulo_anuncio": "Ouch!",
+                        "subtitulo": "",
+                        "url": "l1",
+                    }
+                )
+                w.writerow(
+                    {
+                        "jogo": "Everdell",
+                        "preco": "383.00",
+                        "condicao": "usado",
+                        "titulo_anuncio": "Everdell",
+                        "subtitulo": "",
+                        "url": "l2",
+                    }
+                )
+
+            with mock.patch.object(comparar_leiloes, "CAMINHO_LEILOES_NERDOLADA", leiloes_csv), \
+                 mock.patch.object(comparar_leiloes, "CAMINHO_LUDOPEDIA", lp_csv), \
+                 mock.patch.object(comparar_leiloes, "CAMINHO_SAIDA_LEILOES", out_csv):
+                res = comparar_leiloes.comparar_leiloes(atualizar_jogos=False)
+
+            self.assertEqual([r["jogo"] for r in res], ["Ouch!", "Everdell"])
+            self.assertAlmostEqual(res[0]["brl_por_nerdoleta"], 0.4444, places=4)
             self.assertTrue(out_csv.exists())
 
 
