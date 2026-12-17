@@ -25,6 +25,11 @@ class TestLudopediaParser(unittest.TestCase):
         self.assertIsNone(
             lp_parser.motivo_rejeicao_jogo_base("Wingspan", "Wingspan (PT-BR)", "Lacrado")
         )
+        self.assertIsNone(
+            lp_parser.motivo_rejeicao_jogo_base(
+                "Coffee Rush Inverno", "Coffee Rush: Inverno", ""
+            )
+        )
         self.assertIsNotNone(
             lp_parser.motivo_rejeicao_jogo_base("Wingspan", "Wingspan: Europa", "")
         )
@@ -53,10 +58,15 @@ class TestLudopediaParser(unittest.TestCase):
         <html>
           <body>
             <header><nav>Expansões | Acessórios | Promocional</nav></header>
-            <main id="produto">
-              <h1>Wingspan</h1>
-              <p>Jogo base em ótimo estado, completo e conferido.</p>
-            </main>
+            <div id="produto-view">
+              <div class="produto-main">
+                <h1 class="prod-title">Viva Catrina</h1>
+                <p class="descricao">Jogo base em ótimo estado, completo e conferido.</p>
+              </div>
+              <div class="owl-carousel outros-anuncios">
+                <div class="item produto">Carcassonne: Expansão 5</div>
+              </div>
+            </div>
             <footer>Veja também expansões e sleeves</footer>
           </body>
         </html>

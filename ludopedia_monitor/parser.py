@@ -101,6 +101,10 @@ def eh_leilao(texto_item: str) -> bool:
     return any(contem_termo(alvo, p) for p in AUCTION_KEYWORDS)
 
 
+def _normalizar_pontuacao_titulo(texto_norm: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[:\-–—]+", " ", texto_norm)).strip()
+
+
 def motivo_rejeicao_jogo_base(
     nome_jogo: str, titulo_anuncio: str, subtitulo: str
 ) -> Optional[str]:
@@ -119,18 +123,30 @@ def motivo_rejeicao_jogo_base(
         if contem_termo(titulo_norm, termo):
             return f"acessorio_ou_nao_base:{termo}"
 
-    if jogo_norm not in titulo_norm:
-        return "nome_jogo_ausente_no_titulo"
-
-    padrao_exato = rf"(?<!\w){re.escape(jogo_norm)}(?!\w)"
-    match_exato = re.search(padrao_exato, titulo_norm)
-    if not match_exato:
-        return "casamento_parcial_nome_jogo"
+    match_exato = None
+    titulo_para_sufixo = titulo_norm
+    if jogo_norm in titulo_norm:
+        padrao_exato = rf"(?<!\w){re.escape(jogo_norm)}(?!\w)"
+        match_exato = re.search(padrao_exato, titulo_norm)
+        if not match_exato:
+            return "casamento_parcial_nome_jogo"
+    else:
+        titulo_sem_pont = _normalizar_pontuacao_titulo(titulo_norm)
+        jogo_sem_pont = _normalizar_pontuacao_titulo(jogo_norm)
+        if not jogo_sem_pont or jogo_sem_pont not in titulo_sem_pont:
+            return "nome_jogo_ausente_no_titulo"
+        padrao_sem_pont = rf"(?<!\w){re.escape(jogo_sem_pont)}(?!\w)"
+        match_exato = re.search(padrao_sem_pont, titulo_sem_pont)
+        if not match_exato:
+            return "casamento_parcial_nome_jogo"
+        titulo_para_sufixo = titulo_sem_pont
 
     # Se houver complemento após/fora do nome do jogo (ex.: "Wingspan: Europa"),
     # rejeita quando não se tratar apenas de marcador seguro (ex.: "(PT-BR)", "sleevados")
     resto_bruto = (
-        titulo_norm[: match_exato.start()] + " " + titulo_norm[match_exato.end() :]
+        titulo_para_sufixo[: match_exato.start()]
+        + " "
+        + titulo_para_sufixo[match_exato.end() :]
     ).strip()
     sufixo = resto_bruto.strip(" -–—:/|")
     if sufixo and not _eh_sufixo_seguro(sufixo):
@@ -153,17 +169,25 @@ def eh_jogo_base(nome_jogo: str, titulo_anuncio: str, subtitulo: str) -> bool:
 def eh_anuncio_nao_base_pela_pagina(html_anuncio: str) -> Optional[str]:
     """
     Inspeciona o HTML da página do anúncio (/produto/...) para detectar indícios
-    de expansão, promo pack ou acessório, ignorando menus/rodapé globais do site.
+    de expansão, promo pack ou acessório, ignorando menus, rodapé e carrosséis
+    de outros anúncios do vendedor.
     """
     if not html_anuncio:
         return None
 
     soup = BeautifulSoup(html_anuncio, "html.parser")
-    for tag in soup.select("header, nav, footer, .navbar, .breadcrumb, script, style"):
+    for tag in soup.select(
+        "header, nav, footer, .navbar, .breadcrumb, "
+        ".owl-carousel, .owl-stage, .outros-anuncios, .bloco-itens-leilao, "
+        "script, style"
+    ):
         tag.decompose()
 
     container = (
-        soup.select_one("#produto, .produto-detalhe, .produto-info, main, #main")
+        soup.select_one(
+            "#produto-view, .produto-main, .produto-compra, "
+            "#produto, .produto-detalhe, .produto-info, main, #main"
+        )
         or soup.body
         or soup
     )
