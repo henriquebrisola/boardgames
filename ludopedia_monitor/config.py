@@ -1,19 +1,24 @@
 from pathlib import Path
 
+BASE_DIR: Path = Path(__file__).resolve().parent
+
 # Ativado para renderizar o JavaScript da loja da Ludopedia via navegador
 USAR_PLAYWRIGHT: bool = True
 
 # Rota base para BoardGames na loja ("/loja/bg" ou "/loja")
 ROTA_LOJA_BG: str = "/loja/bg"
 
-# Ordenação padrão na loja ("P" ou "V")
+# Ordenação padrão na loja ("P" = menor preço ou "V" = recentes)
 ORDENACAO_LOJA: str = "P"
 
+# Filtra apenas anúncios de venda direta (tp_anuncio=V), evitando leilões na paginação
+APENAS_VENDA_DIRETA: bool = True
+
 # Caminho de saída do CSV com os menores preços encontrados
-CAMINHO_CSV: Path = Path("saida/precos_ludopedia.csv")
+CAMINHO_CSV: Path = BASE_DIR / "saida" / "precos_ludopedia.csv"
 
 # Caminho do HTML de diagnóstico quando '.grid-loja' não vem no requests
-CAMINHO_DEBUG_HTML: Path = Path("saida/debug_sem_grid.html")
+CAMINHO_DEBUG_HTML: Path = BASE_DIR / "saida" / "debug_sem_grid.html"
 
 # Intervalo aleatório (em segundos) entre consultas para reduzir chance de bloqueio
 DELAY_MIN_SEGUNDOS: float = 2.0
@@ -98,4 +103,58 @@ SUBTITLE_NON_BASE_KEYWORDS: tuple[str, ...] = (
     "expansão",
     "sleeve",
     "insert",
+    "combo jogos",
+    "conjunto de jogos",
+)
+
+# Palavras seguras que podem aparecer como sufixo/observação no título do jogo base
+SAFE_TITLE_SUFFIX_TOKENS: frozenset[str] = frozenset(
+    {
+        "pt",
+        "br",
+        "pt-br",
+        "ptbr",
+        "en",
+        "ing",
+        "ingles",
+        "portugues",
+        "nacional",
+        "importado",
+        "importada",
+        "lacrado",
+        "lacrada",
+        "novo",
+        "nova",
+        "usado",
+        "usada",
+        "seminovo",
+        "seminova",
+        "sleevado",
+        "sleevada",
+        "sleevados",
+        "sleevadas",
+        "base",
+        "jogo",
+        "completo",
+        "completa",
+        "edicao",
+        "ed",
+        "1a",
+        "2a",
+        "3a",
+        "4a",
+        "pronta",
+        "entrega",
+        "galapagos",
+        "devir",
+        "grok",
+        "papergames",
+        "meeplebr",
+        "mosaico",
+        "conclave",
+        "bucaneiros",
+        "across",
+        "calamity",
+        "gears",
+    }
 )

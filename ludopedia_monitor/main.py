@@ -1,14 +1,30 @@
+import argparse
+from typing import Optional
+
 import requests
 
-from coletor import (
-    buscar_ofertas_playwright,
-    buscar_ofertas_requests,
-    dormir_entre_requisicoes,
-    salvar_csv,
-)
-from config import CAMINHO_CSV, CAMINHO_DEBUG_HTML, USAR_PLAYWRIGHT
-from jogos import JOGOS
-from parser import Oferta
+try:
+    from .coletor import (
+        buscar_ofertas_playwright_detalhado,
+        buscar_ofertas_requests,
+        dormir_entre_requisicoes,
+        filtrar_jogos_para_atualizar,
+        salvar_csv,
+    )
+    from .config import CAMINHO_CSV, CAMINHO_DEBUG_HTML, USAR_PLAYWRIGHT
+    from .jogos import JOGOS, ItemJogo
+    from .parser import Oferta, normalizar_chave
+except ImportError:
+    from coletor import (
+        buscar_ofertas_playwright_detalhado,
+        buscar_ofertas_requests,
+        dormir_entre_requisicoes,
+        filtrar_jogos_para_atualizar,
+        salvar_csv,
+    )
+    from config import CAMINHO_CSV, CAMINHO_DEBUG_HTML, USAR_PLAYWRIGHT
+    from jogos import JOGOS, ItemJogo
+    from parser import Oferta, normalizar_chave
 
 
 def registrar_resultado(
@@ -26,17 +42,42 @@ def registrar_resultado(
     )
 
 
-def main() -> None:
+def executar_monitoramento(
+    horas_minimas: float = 24.0,
+    filtro_jogo: Optional[str] = None,
+    validar_anuncio: bool = True,
+) -> list[Oferta]:
+    jogos_alvo: list[ItemJogo] = list(JOGOS)
+    if filtro_jogo:
+        alvo_norm = normalizar_chave(filtro_jogo)
+        jogos_alvo = [j for j in jogos_alvo if alvo_norm in normalizar_chave(j["nome"])]
+        if not jogos_alvo:
+            print(f"[AVISO] Nenhum jogo encontrado em JOGOS para o filtro: '{filtro_jogo}'")
+            return []
+
     todas_mais_baratas: list[Oferta] = []
+    jogos_pendentes, _, registros_anteriores = filtrar_jogos_para_atualizar(
+        jogos_alvo,
+        caminho_csv=CAMINHO_CSV,
+        horas_minimas=horas_minimas,
+    )
+    erros: set[str] = set()
 
     if USAR_PLAYWRIGHT:
-        mapa_ofertas = buscar_ofertas_playwright(JOGOS)
-        for item in JOGOS:
+        mapa_ofertas, erros = buscar_ofertas_playwright_detalhado(
+            jogos_pendentes,
+            validar_anuncio=validar_anuncio,
+            caminho_csv=None,
+            horas_minimas=0.0,
+        )
+        for item in jogos_pendentes:
             nome = item["nome"]
+            if nome in erros:
+                continue
             registrar_resultado(nome, mapa_ofertas.get(nome, []), todas_mais_baratas)
     else:
         with requests.Session() as session:
-            for idx, item in enumerate(JOGOS):
+            for idx, item in enumerate(jogos_pendentes):
                 nome = item["nome"]
                 try:
                     ofertas = buscar_ofertas_requests(
@@ -48,16 +89,63 @@ def main() -> None:
                     registrar_resultado(nome, ofertas, todas_mais_baratas)
                 except requests.RequestException as exc:
                     print(f"[{nome}] Erro na requisição: {exc}")
+                    erros.add(nome)
 
-                dormir_entre_requisicoes()
+                if idx < len(jogos_pendentes) - 1:
+                    dormir_entre_requisicoes()
 
-        if not todas_mais_baratas and CAMINHO_DEBUG_HTML.exists():
+        if not todas_mais_baratas and jogos_pendentes and CAMINHO_DEBUG_HTML.exists():
             print(
                 "\n[AVISO] Nenhuma oferta retornou via requests e o HTML inicial não continha os cards. "
                 "A página provavelmente exige JavaScript: instale o Playwright e mude USAR_PLAYWRIGHT = True em config.py."
             )
 
-    salvar_csv(todas_mais_baratas, CAMINHO_CSV)
+    nomes_consultados_ok = [
+        item["nome"] for item in jogos_pendentes if item["nome"] not in erros
+    ]
+    salvar_csv(
+        todas_mais_baratas,
+        CAMINHO_CSV,
+        registros_anteriores=registros_anteriores,
+        jogos_consultados_nomes=nomes_consultados_ok,
+    )
+    return todas_mais_baratas
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Monitora os menores preços de jogos base na loja da Ludopedia."
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Ignora o cache de 24h e consulta todos os jogos novamente.",
+    )
+    parser.add_argument(
+        "--horas",
+        type=float,
+        default=24.0,
+        help="Janela de cache em horas antes de consultar novamente (padrão: 24).",
+    )
+    parser.add_argument(
+        "--jogo",
+        type=str,
+        default=None,
+        help="Filtra a execução para jogos cujo nome contenha o texto informado.",
+    )
+    parser.add_argument(
+        "--sem-validar-pagina",
+        action="store_true",
+        help="Não abre a página individual /produto/... para validação extra.",
+    )
+    args = parser.parse_args()
+
+    horas = 0.0 if args.force else args.horas
+    executar_monitoramento(
+        horas_minimas=horas,
+        filtro_jogo=args.jogo,
+        validar_anuncio=not args.sem_validar_pagina,
+    )
 
 
 if __name__ == "__main__":
