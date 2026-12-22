@@ -96,4 +96,10 @@ JOGOS: list[ItemJogo] = [
     {"nome": 'A Fake Artist Goes to New York', "url": None},
     {"nome": 'Ticket to Ride NY', "url": None},
     {"nome": 'Ticket to Ride: New York', "url": None},
+    {"nome": 'Blind Jack', "url": None},
+    {"nome": 'Dobble: Super Mario', "url": None},
+    {"nome": 'Wingspan Pocket', "url": None},
+    {"nome": 'Acuse!', "url": None},
+    {"nome": 'Acquire (2023 Edition)', "url": None},
+    {"nome": 'Os Palácios de Carrara', "url": None},
 ]
