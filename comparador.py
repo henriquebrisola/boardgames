@@ -1,0 +1,551 @@
+import csv
+import importlib
+import statistics
+from datetime import datetime
+from pathlib import Path
+from typing import Optional
+
+from colecao.ludopedia_colecao import CAMINHO_COLECAO_CSV, carregar_colecao_csv
+from monitor_lojas.config import (
+    ALERTA_DESCONTO_ENTRE_LOJAS_PCT,
+    ALERTA_DESCONTO_MEDIANA_90D_PCT,
+    ALERTA_QUEDA_HISTORICA_PCT,
+    ALERTA_VANTAGEM_NERDOLETA_PCT,
+    CAMINHO_CSV as CAMINHO_PRECOS_CSV,
+    HORAS_LEILAO_ALERTA,
+    LIMITE_PLACEHOLDER_NERDOLETAS,
+)
+from monitor_lojas.parser import normalizar_chave
+
+
+BASE_DIR: Path = Path(__file__).resolve().parent
+CAMINHO_TROCAS_CSV = BASE_DIR / "monitor_trocas" / "saida" / "nerdolada_trocas.csv"
+CAMINHO_LEILOES_CSV = BASE_DIR / "monitor_leiloes" / "saida" / "nerdolada_leiloes.csv"
+CAMINHO_SAIDA_UNIFICADA = BASE_DIR / "comparacao_unificada.csv"
+CAMINHO_JOGOS_PY = BASE_DIR / "monitor_lojas" / "jogos.py"
+
+CAMPOS_SAIDA_UNIFICADA = [
+    "origem",
+    "jogo",
+    "favorito",
+    "na_colecao",
+    "valor_nerdoletas",
+    "lances",
+    "expira_em",
+    "horas_restantes",
+    "menor_preco_brl",
+    "loja_menor_preco",
+    "condicao_menor_preco",
+    "preco_ludopedia_brl",
+    "preco_amazon_brl",
+    "preco_mercadolivre_brl",
+    "preco_outras_lojas_brl",
+    "loja_outras",
+    "brl_por_nerdoleta",
+    "nerdoletas_por_brl",
+    "alerta_barato",
+    "motivo_alerta",
+    "vendedor_ou_status",
+    "url_nerdolada",
+    "url_menor_preco",
+]
+
+
+def parse_float_ptbr(valor: Optional[str]) -> Optional[float]:
+    if valor is None:
+        return None
+    s = str(valor).strip().replace("R$", "").replace("\xa0", "").strip()
+    if not s:
+        return None
+    if "," in s and "." in s:
+        s = s.replace(".", "").replace(",", ".")
+    elif "," in s:
+        s = s.replace(",", ".")
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def _fmt_float(valor: Optional[float], casas: int = 2) -> str:
+    return f"{valor:.{casas}f}" if valor is not None else ""
+
+
+def _parse_expiracao(valor: str) -> Optional[datetime]:
+    texto = (valor or "").strip()
+    if not texto:
+        return None
+    try:
+        dt = datetime.fromisoformat(texto.replace("Z", "+00:00"))
+        if dt.tzinfo is not None:
+            dt = dt.astimezone().replace(tzinfo=None)
+        return dt
+    except ValueError:
+        return None
+
+
+def carregar_precos_lojas(caminho: Path = CAMINHO_PRECOS_CSV) -> dict[str, dict]:
+    """Carrega os menores preços por jogo (Ludopedia, Amazon, Mercado Livre e outras lojas)."""
+    if not caminho.exists():
+        return {}
+    precos: dict[str, dict] = {}
+    with caminho.open("r", encoding="utf-8", newline="") as f:
+        for row in csv.DictReader(f):
+            jogo = (row.get("jogo") or "").strip()
+            chave = normalizar_chave(jogo)
+            if not chave:
+                continue
+
+            menor = parse_float_ptbr(row.get("preco"))
+            if menor is None or menor <= 0:
+                continue
+
+            p_ludo = parse_float_ptbr(row.get("preco_ludopedia_brl"))
+            if p_ludo is None and not (row.get("loja_menor_preco") or "").strip():
+                p_ludo = menor
+
+            p_amz = parse_float_ptbr(row.get("preco_amazon_brl"))
+            p_ml = parse_float_ptbr(row.get("preco_mercadolivre_brl"))
+            p_outra = parse_float_ptbr(row.get("preco_outras_lojas_brl"))
+            mediana_90d = parse_float_ptbr(row.get("mediana_90d_brl"))
+            menor_hist = parse_float_ptbr(row.get("menor_historico_brl"))
+            preco_ant = parse_float_ptbr(row.get("preco_anterior_brl"))
+
+            precos[chave] = {
+                "jogo": jogo,
+                "chave": chave,
+                "menor_preco_brl": menor,
+                "loja_menor_preco": (row.get("loja_menor_preco") or "Ludopedia").strip(),
+                "condicao_menor_preco": (row.get("condicao") or "").strip(),
+                "url_menor_preco": (row.get("url") or "").strip(),
+                "preco_ludopedia_brl": p_ludo,
+                "preco_amazon_brl": p_amz,
+                "preco_mercadolivre_brl": p_ml,
+                "preco_outras_lojas_brl": p_outra,
+                "loja_outras": (row.get("loja_outras") or "").strip(),
+                "mediana_90d_brl": mediana_90d,
+                "menor_historico_brl": menor_hist,
+                "preco_anterior_brl": preco_ant,
+            }
+    return precos
+
+
+def carregar_trocas_menores(caminho: Path = CAMINHO_TROCAS_CSV) -> list[dict]:
+    if not caminho.exists():
+        return []
+    menores: dict[str, dict] = {}
+    with caminho.open("r", encoding="utf-8", newline="") as f:
+        for row in csv.DictReader(f):
+            jogo = (row.get("jogo") or "").strip()
+            chave = normalizar_chave(jogo)
+            if not chave:
+                continue
+            status = normalizar_chave(row.get("status") or "ativo")
+            if status in ("cancelado", "trocado", "vendido", "concluido", "finalizado", "encerrado"):
+                continue
+            val = parse_float_ptbr(row.get("valor_nerdoletas"))
+            if val is None or val <= 0:
+                continue
+            atual = menores.get(chave)
+            if atual is None or val < atual["valor_nerdoletas"]:
+                menores[chave] = {
+                    "origem": "troca",
+                    "jogo": jogo,
+                    "chave": chave,
+                    "valor_nerdoletas": val,
+                    "lances": "",
+                    "expira_em": "",
+                    "horas_restantes": None,
+                    "vendedor_ou_status": (row.get("vendedor") or "").strip(),
+                    "url_nerdolada": (row.get("url") or "").strip(),
+                }
+    return list(menores.values())
+
+
+def carregar_leiloes_ativos(
+    caminho: Path = CAMINHO_LEILOES_CSV,
+    agora: Optional[datetime] = None,
+    incluir_encerrados: bool = False,
+) -> list[dict]:
+    if not caminho.exists():
+        return []
+    referencia = agora or datetime.now()
+    if referencia.tzinfo is not None:
+        referencia = referencia.astimezone().replace(tzinfo=None)
+
+    itens: list[dict] = []
+    with caminho.open("r", encoding="utf-8", newline="") as f:
+        for row in csv.DictReader(f):
+            jogo = (row.get("jogo") or "").strip()
+            chave = normalizar_chave(jogo)
+            if not chave:
+                continue
+            lance = parse_float_ptbr(row.get("lance_nerdoletas"))
+            if lance is None or lance <= 0:
+                continue
+
+            expira_em = (row.get("expira_em") or "").strip()
+            dt_fim = _parse_expiracao(expira_em)
+            horas_restantes: Optional[float] = None
+            encerrado = normalizar_chave(row.get("status") or "") == "encerrado"
+            if dt_fim is not None:
+                horas_restantes = (dt_fim - referencia).total_seconds() / 3600.0
+                if horas_restantes <= 0:
+                    encerrado = True
+
+            if encerrado and not incluir_encerrados:
+                continue
+
+            try:
+                lances = int(str(row.get("lances") or "0").strip() or 0)
+            except ValueError:
+                lances = 0
+
+            itens.append(
+                {
+                    "origem": "leilao",
+                    "jogo": jogo,
+                    "chave": chave,
+                    "valor_nerdoletas": lance,
+                    "lances": lances,
+                    "expira_em": expira_em,
+                    "horas_restantes": round(horas_restantes, 1) if horas_restantes is not None else None,
+                    "vendedor_ou_status": "encerrado" if encerrado else "ativo",
+                    "url_nerdolada": (row.get("url") or "").strip(),
+                }
+            )
+    return itens
+
+
+def sincronizar_jogos_py(
+    nomes_jogos: list[str],
+    chaves_colecao: Optional[set[str]] = None,
+    caminho_jogos_py: Path = CAMINHO_JOGOS_PY,
+) -> tuple[list[dict], int]:
+    """
+    Preserva os jogos existentes em JOGOS e adiciona nomes inéditos que não façam
+    parte da coleção (Tenho ou Favoritos).
+    """
+    import monitor_lojas.jogos as jogos_mod
+
+    importlib.invalidate_caches()
+    importlib.reload(jogos_mod)
+    jogos_atuais = jogos_mod.JOGOS
+
+    nova_lista: list[dict] = []
+    chaves_existentes: set[str] = set()
+
+    for item in jogos_atuais:
+        nome_atual = (item.get("nome") or "").strip()
+        chave = normalizar_chave(nome_atual)
+        if not chave or chave in chaves_existentes:
+            continue
+        chaves_existentes.add(chave)
+        nova_lista.append({"nome": nome_atual, "url": item.get("url")})
+
+    adicionados = 0
+    for nome in nomes_jogos:
+        nome_limpo = (nome or "").strip()
+        chave = normalizar_chave(nome_limpo)
+        if not chave or chave in chaves_existentes:
+            continue
+        if chaves_colecao and chave in chaves_colecao:
+            continue
+        chaves_existentes.add(chave)
+        nova_lista.append({"nome": nome_limpo, "url": None})
+        adicionados += 1
+
+    linhas = [
+        "from typing import TypedDict",
+        "",
+        "",
+        "class ItemJogo(TypedDict):",
+        "    nome: str",
+        "    url: str | None",
+        "",
+        "",
+        "JOGOS: list[ItemJogo] = [",
+    ]
+    for item in nova_lista:
+        linhas.append(f'    {{"nome": {repr(item["nome"])}, "url": {repr(item["url"])}}},')
+    linhas.append("]")
+    linhas.append("")
+
+    caminho_jogos_py.parent.mkdir(parents=True, exist_ok=True)
+    caminho_jogos_py.write_text("\n".join(linhas), encoding="utf-8")
+    importlib.invalidate_caches()
+    importlib.reload(jogos_mod)
+    return nova_lista, adicionados
+
+
+def avaliar_alerta_reais(info_loja: dict) -> list[str]:
+    """Retorna motivos caso o jogo esteja muito barato em Reais (R$)."""
+    motivos: list[str] = []
+    menor = info_loja["menor_preco_brl"]
+
+    p_ant = info_loja.get("preco_anterior_brl")
+    if p_ant and p_ant > menor:
+        queda_pct = ((p_ant - menor) / p_ant) * 100.0
+        if queda_pct >= ALERTA_QUEDA_HISTORICA_PCT:
+            motivos.append(f"-{queda_pct:.0f}% vs coleta anterior (era R$ {p_ant:.2f})")
+
+    med_90d = info_loja.get("mediana_90d_brl")
+    if med_90d and med_90d > menor:
+        desc_90d = ((med_90d - menor) / med_90d) * 100.0
+        if desc_90d >= ALERTA_DESCONTO_MEDIANA_90D_PCT:
+            motivos.append(f"-{desc_90d:.0f}% vs mediana 90d (R$ {med_90d:.2f})")
+
+    precos_lojas = sorted(
+        p
+        for p in (
+            info_loja.get("preco_ludopedia_brl"),
+            info_loja.get("preco_amazon_brl"),
+            info_loja.get("preco_mercadolivre_brl"),
+            info_loja.get("preco_outras_lojas_brl"),
+        )
+        if p is not None and p > 0
+    )
+    if len(precos_lojas) >= 2:
+        segunda_menor = precos_lojas[1]
+        desc_loja = ((segunda_menor - menor) / segunda_menor) * 100.0
+        if desc_loja >= ALERTA_DESCONTO_ENTRE_LOJAS_PCT:
+            motivos.append(f"-{desc_loja:.0f}% abaixo da 2ª loja (R$ {segunda_menor:.2f})")
+
+    return motivos
+
+
+def gerar_comparacao_unificada(
+    caminho_trocas: Path = CAMINHO_TROCAS_CSV,
+    caminho_leiloes: Path = CAMINHO_LEILOES_CSV,
+    caminho_precos: Path = CAMINHO_PRECOS_CSV,
+    caminho_colecao: Path = CAMINHO_COLECAO_CSV,
+    caminho_saida: Path = CAMINHO_SAIDA_UNIFICADA,
+    incluir_colecao: bool = False,
+    incluir_encerrados: bool = False,
+    ordenar_por: str = "oportunidade",
+    agora: Optional[datetime] = None,
+) -> dict:
+    """
+    Cruza Trocas + Leilões da Nerdolada com os menores preços multi-loja em R$,
+    filtra jogos da coleção ('Tenho' e 'Favoritos') e gera alertas de preço muito
+    barato em Reais ou em Nerdoletas (trocas + leilões <= 24h).
+    """
+    _, chaves_tenho, chaves_favoritos = carregar_colecao_csv(caminho_colecao)
+    chaves_colecao = chaves_tenho | chaves_favoritos
+
+    precos_map = carregar_precos_lojas(caminho_precos)
+    trocas = carregar_trocas_menores(caminho_trocas)
+    leiloes = carregar_leiloes_ativos(
+        caminho_leiloes, agora=agora, incluir_encerrados=incluir_encerrados
+    )
+
+    todas_entradas = trocas + leiloes
+
+    # Mediana de mercado R$/NL usando trocas válidas (sem placeholders/outliers)
+    taxas_troca_validas: list[float] = []
+    for item in trocas:
+        if item["valor_nerdoletas"] >= LIMITE_PLACEHOLDER_NERDOLETAS:
+            continue
+        p_info = precos_map.get(item["chave"])
+        if p_info:
+            taxas_troca_validas.append(p_info["menor_preco_brl"] / item["valor_nerdoletas"])
+
+    mediana_brl_nl: Optional[float] = None
+    if len(taxas_troca_validas) >= 5:
+        ordenados = sorted(taxas_troca_validas)
+        q1, _, q3 = statistics.quantiles(ordenados, n=4)
+        iqr = q3 - q1
+        limpos = [t for t in ordenados if (q1 - 1.5 * iqr) <= t <= (q3 + 1.5 * iqr)]
+        mediana_brl_nl = statistics.median(limpos or ordenados)
+    elif taxas_troca_validas:
+        mediana_brl_nl = statistics.median(taxas_troca_validas)
+
+    # Alertas em R$ para jogos monitorados fora da coleção (Tenho + Favoritos)
+    alertas_reais_por_chave: dict[str, list[str]] = {}
+    alertas_reais_lista: list[dict] = []
+    for chave, info in precos_map.items():
+        if not incluir_colecao and chave in chaves_colecao:
+            continue
+        motivos_r = avaliar_alerta_reais(info)
+        if motivos_r:
+            alertas_reais_por_chave[chave] = motivos_r
+            alertas_reais_lista.append(
+                {
+                    "jogo": info["jogo"],
+                    "favorito": chave in chaves_favoritos,
+                    "preco": info["menor_preco_brl"],
+                    "loja": info["loja_menor_preco"],
+                    "motivos": motivos_r,
+                    "url": info["url_menor_preco"],
+                }
+            )
+    alertas_reais_lista.sort(key=lambda a: a["preco"])
+
+    filtrados_colecao = 0
+    linhas: list[dict] = []
+
+    for item in todas_entradas:
+        chave = item["chave"]
+        na_colecao = chave in chaves_colecao
+        if na_colecao and not incluir_colecao:
+            filtrados_colecao += 1
+            continue
+
+        favorito = chave in chaves_favoritos
+        p_info = precos_map.get(chave)
+        menor_brl = p_info["menor_preco_brl"] if p_info else None
+        val_nd = item["valor_nerdoletas"]
+        brl_por_nd = (menor_brl / val_nd) if menor_brl else None
+        nd_por_brl = (val_nd / menor_brl) if menor_brl else None
+
+        motivos_reais = list(alertas_reais_por_chave.get(chave, []))
+        motivos_nl: list[str] = []
+
+        # Alerta em Nerdoletas: todas as trocas OU leilões expirando em até 24h
+        horas_rest = item["horas_restantes"]
+        elegivel_nl = (item["origem"] == "troca") or (
+            item["origem"] == "leilao"
+            and horas_rest is not None
+            and 0 < horas_rest <= HORAS_LEILAO_ALERTA
+        )
+        if (
+            elegivel_nl
+            and brl_por_nd is not None
+            and mediana_brl_nl is not None
+            and val_nd < LIMITE_PLACEHOLDER_NERDOLETAS
+        ):
+            vantagem_pct = ((brl_por_nd - mediana_brl_nl) / mediana_brl_nl) * 100.0
+            if vantagem_pct >= ALERTA_VANTAGEM_NERDOLETA_PCT:
+                motivos_nl.append(
+                    f"R$ {brl_por_nd:.2f}/NL (+{vantagem_pct:.0f}% vs mediana R$ {mediana_brl_nl:.2f}/NL)"
+                )
+
+        if motivos_reais and motivos_nl:
+            alerta_tipo = "REAIS+NERDOLETAS"
+        elif motivos_reais:
+            alerta_tipo = "REAIS"
+        elif motivos_nl:
+            alerta_tipo = "NERDOLETAS"
+        else:
+            alerta_tipo = ""
+
+        motivo_str = " | ".join(motivos_reais + motivos_nl)
+
+        linhas.append(
+            {
+                "origem": item["origem"],
+                "jogo": item["jogo"],
+                "favorito": "sim" if favorito else "nao",
+                "na_colecao": "sim" if na_colecao else "nao",
+                "valor_nerdoletas": int(val_nd) if float(val_nd).is_integer() else val_nd,
+                "lances": item["lances"],
+                "expira_em": item["expira_em"],
+                "horas_restantes": f"{horas_rest:.1f}" if horas_rest is not None else "",
+                "menor_preco_brl": _fmt_float(menor_brl),
+                "loja_menor_preco": p_info["loja_menor_preco"] if p_info else "",
+                "condicao_menor_preco": p_info["condicao_menor_preco"] if p_info else "",
+                "preco_ludopedia_brl": _fmt_float(p_info["preco_ludopedia_brl"]) if p_info else "",
+                "preco_amazon_brl": _fmt_float(p_info["preco_amazon_brl"]) if p_info else "",
+                "preco_mercadolivre_brl": _fmt_float(p_info["preco_mercadolivre_brl"]) if p_info else "",
+                "preco_outras_lojas_brl": _fmt_float(p_info["preco_outras_lojas_brl"]) if p_info else "",
+                "loja_outras": p_info["loja_outras"] if p_info else "",
+                "brl_por_nerdoleta": _fmt_float(brl_por_nd, 4),
+                "nerdoletas_por_brl": _fmt_float(nd_por_brl, 4),
+                "alerta_barato": alerta_tipo,
+                "motivo_alerta": motivo_str,
+                "vendedor_ou_status": item["vendedor_ou_status"],
+                "url_nerdolada": item["url_nerdolada"],
+                "url_menor_preco": p_info["url_menor_preco"] if p_info else "",
+                "_brl_por_nd_num": brl_por_nd or 0.0,
+                "_horas_num": horas_rest if horas_rest is not None else 999999.0,
+            }
+        )
+
+    if ordenar_por == "expiracao":
+        linhas.sort(
+            key=lambda r: (
+                0 if r["origem"] == "leilao" else 1,
+                r["_horas_num"],
+                -r["_brl_por_nd_num"],
+                normalizar_chave(r["jogo"]),
+            )
+        )
+    elif ordenar_por == "jogo":
+        linhas.sort(key=lambda r: (normalizar_chave(r["jogo"]), r["origem"]))
+    else:
+        linhas.sort(
+            key=lambda r: (
+                0 if r["alerta_barato"] else 1,
+                0 if (r["origem"] == "leilao" and r["_horas_num"] <= HORAS_LEILAO_ALERTA) else 1,
+                -r["_brl_por_nd_num"],
+                r["valor_nerdoletas"],
+            )
+        )
+
+    csv_rows = [{k: r[k] for k in CAMPOS_SAIDA_UNIFICADA} for r in linhas]
+    caminho_saida.parent.mkdir(parents=True, exist_ok=True)
+    with caminho_saida.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=CAMPOS_SAIDA_UNIFICADA)
+        writer.writeheader()
+        writer.writerows(csv_rows)
+
+    return {
+        "linhas": csv_rows,
+        "filtrados_colecao": filtrados_colecao,
+        "total_tenho": len(chaves_tenho),
+        "total_favoritos": len(chaves_favoritos),
+        "total_colecao": len(chaves_colecao),
+        "mediana_brl_nl": mediana_brl_nl,
+        "alertas_reais": alertas_reais_lista,
+        "alertas_nerdoletas": [r for r in csv_rows if "NERDOLETAS" in r["alerta_barato"]],
+        "caminho_saida": caminho_saida,
+    }
+
+
+def imprimir_resumo_unificado(resumo: dict) -> None:
+    print("\n=== COLEÇÃO LUDOPEDIA (Tenho + Favoritos) ===")
+    print(
+        f"Tenho: {resumo['total_tenho']} | Favoritos: {resumo['total_favoritos']} | "
+        f"Total único na coleção: {resumo['total_colecao']} | "
+        f"Removidos dos resultados: {resumo['filtrados_colecao']}"
+    )
+    if resumo["mediana_brl_nl"]:
+        print(
+            f"Referência de mercado (trocas): 1 Nerdoleta ≈ R$ {resumo['mediana_brl_nl']:.4f}"
+        )
+
+    print("\n=== ALERTAS: JOGOS MUITO BARATOS EM REAIS (R$) ===")
+    if resumo["alertas_reais"]:
+        for a in resumo["alertas_reais"]:
+            print(
+                f"  - {a['jogo']}: R$ {a['preco']:.2f} ({a['loja']}) -> {' | '.join(a['motivos'])}"
+            )
+    else:
+        print("  Nenhum jogo muito barato em R$ detectado nesta execução.")
+
+    print("\n=== ALERTAS: MUITO BARATO EM NERDOLETAS (Trocas + Leilões <= 24h) ===")
+    if resumo["alertas_nerdoletas"]:
+        for r in resumo["alertas_nerdoletas"]:
+            prazo = f" | expira em {r['horas_restantes']}h" if r["horas_restantes"] else ""
+            print(
+                f"  - [{r['origem'].upper()}] {r['jogo']}: {r['valor_nerdoletas']} NL vs "
+                f"R$ {r['menor_preco_brl']} ({r['loja_menor_preco']}){prazo} -> {r['motivo_alerta']}"
+            )
+    else:
+        print("  Nenhuma pechincha em Nerdoletas detectada pelos critérios atuais.")
+
+    print(
+        f"\n=== VISÃO UNIFICADA: TROCAS + LEILÕES ({len(resumo['linhas'])} linha(s)) ==="
+    )
+    for r in resumo["linhas"][:25]:
+        origem = r["origem"].upper()
+        prazo = f" | {r['horas_restantes']}h" if r["horas_restantes"] else ""
+        preco_txt = (
+            f"R$ {r['menor_preco_brl']} [{r['loja_menor_preco']}] | R$ {r['brl_por_nerdoleta']}/NL"
+            if r["menor_preco_brl"]
+            else "sem preço em loja"
+        )
+        alerta = f" | ALERTA: {r['alerta_barato']}" if r["alerta_barato"] else ""
+        print(f"  [{origem}] {r['jogo']}: {r['valor_nerdoletas']} NL{prazo} | {preco_txt}{alerta}")
+
+    print(f"\n[CSV] Saída unificada salva em {resumo['caminho_saida']}")

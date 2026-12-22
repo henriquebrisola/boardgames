@@ -102,4 +102,10 @@ JOGOS: list[ItemJogo] = [
     {"nome": 'Acuse!', "url": None},
     {"nome": 'Acquire (2023 Edition)', "url": None},
     {"nome": 'Os Palácios de Carrara', "url": None},
+    {"nome": 'Sail', "url": None},
+    {"nome": 'Linez - Sucessos dos Videogames', "url": None},
+    {"nome": 'Exploding Kittens: Proibidão', "url": None},
+    {"nome": 'Linez - Sucessos do Cinema', "url": None},
+    {"nome": 'Palácios de Carrara', "url": None},
+    {"nome": 'Whispering Woods', "url": None},
 ]

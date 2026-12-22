@@ -5,27 +5,39 @@ from typing import Optional
 import requests
 
 try:
+    from . import jogos as jogos_mod
     from .coletor import (
+        buscar_ofertas_multi_loja_api,
         buscar_ofertas_playwright_detalhado,
         buscar_ofertas_requests,
         dormir_entre_requisicoes,
         filtrar_jogos_para_atualizar,
         salvar_csv,
     )
-    from .config import CAMINHO_CSV, CAMINHO_DEBUG_HTML, USAR_PLAYWRIGHT
-    from . import jogos as jogos_mod
+    from .config import (
+        CAMINHO_CSV,
+        CAMINHO_DEBUG_HTML,
+        LUDOPEDIA_ACCESS_TOKEN,
+        USAR_PLAYWRIGHT,
+    )
     from .jogos import ItemJogo
     from .parser import Oferta, normalizar_chave
 except ImportError:
+    import jogos as jogos_mod
     from coletor import (
+        buscar_ofertas_multi_loja_api,
         buscar_ofertas_playwright_detalhado,
         buscar_ofertas_requests,
         dormir_entre_requisicoes,
         filtrar_jogos_para_atualizar,
         salvar_csv,
     )
-    from config import CAMINHO_CSV, CAMINHO_DEBUG_HTML, USAR_PLAYWRIGHT
-    import jogos as jogos_mod
+    from config import (
+        CAMINHO_CSV,
+        CAMINHO_DEBUG_HTML,
+        LUDOPEDIA_ACCESS_TOKEN,
+        USAR_PLAYWRIGHT,
+    )
     from jogos import ItemJogo
     from parser import Oferta, normalizar_chave
 
@@ -34,14 +46,14 @@ def registrar_resultado(
     nome: str, ofertas: list[Oferta], destino: list[Oferta]
 ) -> None:
     if not ofertas:
-        print(f"[{nome}] Nenhuma oferta válida (jogo base, não-leilão) encontrada.")
+        print(f"[{nome}] Nenhuma oferta válida encontrada nas lojas.")
         return
 
     mais_barata = ofertas[0]
     destino.append(mais_barata)
     print(
-        f"[{nome}] Mais barato: R$ {mais_barata.preco:.2f} "
-        f"({mais_barata.condicao}) - {mais_barata.titulo_anuncio}"
+        f"[{nome}] Menor preço: R$ {mais_barata.preco:.2f} "
+        f"[{mais_barata.loja_menor_preco}] ({mais_barata.condicao}) - {mais_barata.titulo_anuncio}"
     )
 
 
@@ -49,10 +61,12 @@ def executar_monitoramento(
     horas_minimas: float = 24.0,
     filtro_jogo: Optional[str] = None,
     validar_anuncio: bool = True,
+    consultar_varejo: bool = True,
 ) -> list[Oferta]:
     importlib.invalidate_caches()
     importlib.reload(jogos_mod)
     jogos_alvo: list[ItemJogo] = list(jogos_mod.JOGOS)
+
     if filtro_jogo:
         alvo_norm = normalizar_chave(filtro_jogo)
         jogos_alvo = [j for j in jogos_alvo if alvo_norm in normalizar_chave(j["nome"])]
@@ -68,7 +82,18 @@ def executar_monitoramento(
     )
     erros: set[str] = set()
 
-    if USAR_PLAYWRIGHT:
+    if LUDOPEDIA_ACCESS_TOKEN:
+        mapa_ofertas, erros = buscar_ofertas_multi_loja_api(
+            jogos_pendentes,
+            validar_anuncio=validar_anuncio,
+            consultar_varejo=consultar_varejo,
+        )
+        for item in jogos_pendentes:
+            nome = item["nome"]
+            if nome in erros:
+                continue
+            registrar_resultado(nome, mapa_ofertas.get(nome, []), todas_mais_baratas)
+    elif USAR_PLAYWRIGHT:
         mapa_ofertas, erros = buscar_ofertas_playwright_detalhado(
             jogos_pendentes,
             validar_anuncio=validar_anuncio,
@@ -99,12 +124,6 @@ def executar_monitoramento(
                 if idx < len(jogos_pendentes) - 1:
                     dormir_entre_requisicoes()
 
-        if not todas_mais_baratas and jogos_pendentes and CAMINHO_DEBUG_HTML.exists():
-            print(
-                "\n[AVISO] Nenhuma oferta retornou via requests e o HTML inicial não continha os cards. "
-                "A página provavelmente exige JavaScript: instale o Playwright e mude USAR_PLAYWRIGHT = True em config.py."
-            )
-
     nomes_consultados_ok = [
         item["nome"] for item in jogos_pendentes if item["nome"] not in erros
     ]
@@ -119,7 +138,7 @@ def executar_monitoramento(
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Monitora os menores preços de jogos base na loja da Ludopedia."
+        description="Monitora os menores preços de jogos base (Ludopedia, Amazon, Mercado Livre e lojas)."
     )
     parser.add_argument(
         "--force",
@@ -141,7 +160,12 @@ def main() -> None:
     parser.add_argument(
         "--sem-validar-pagina",
         action="store_true",
-        help="Não abre a página individual /produto/... para validação extra.",
+        help="Não abre a página individual /produto/... na Ludopedia para validação extra.",
+    )
+    parser.add_argument(
+        "--apenas-ludopedia",
+        action="store_true",
+        help="Consulta apenas a Ludopedia (pula Amazon, Mercado Livre e outras lojas).",
     )
     args = parser.parse_args()
 
@@ -150,6 +174,7 @@ def main() -> None:
         horas_minimas=horas,
         filtro_jogo=args.jogo,
         validar_anuncio=not args.sem_validar_pagina,
+        consultar_varejo=not args.apenas_ludopedia,
     )
 
 

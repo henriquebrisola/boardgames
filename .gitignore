@@ -4,4 +4,7 @@ __pycache__/
 .pytest_cache/
 .venv/
 venv/
-*saida*
+.env
+*.csv
+monitor_lojas/saida/debug_sem_grid.html
+monitor_lojas/saida/radartabuleiro_sitemap.json

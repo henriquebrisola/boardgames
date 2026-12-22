@@ -15,10 +15,16 @@ try:
         DELAY_MAX_SEGUNDOS,
         DELAY_MIN_SEGUNDOS,
         HEADERS,
+        LUDOPEDIA_ACCESS_TOKEN,
         ORDENACAO_LOJA,
         ROTA_LOJA_BG,
     )
     from .jogos import ItemJogo
+    from .lojas import (
+        ResultadoMultiLoja,
+        carregar_sitemap_radartabuleiro,
+        consultar_todas_lojas_jogo,
+    )
     from .parser import (
         Oferta as OfertaBase,
         chave_ordenacao_alfabetica,
@@ -34,10 +40,16 @@ except ImportError:
         DELAY_MAX_SEGUNDOS,
         DELAY_MIN_SEGUNDOS,
         HEADERS,
+        LUDOPEDIA_ACCESS_TOKEN,
         ORDENACAO_LOJA,
         ROTA_LOJA_BG,
     )
     from jogos import ItemJogo
+    from lojas import (
+        ResultadoMultiLoja,
+        carregar_sitemap_radartabuleiro,
+        consultar_todas_lojas_jogo,
+    )
     from parser import (
         Oferta as OfertaBase,
         chave_ordenacao_alfabetica,
@@ -64,6 +76,19 @@ CAMPOS_CSV = [
     "subtitulo",
     "url",
     "atualizado_em",
+    "loja_menor_preco",
+    "preco_ludopedia_brl",
+    "url_ludopedia",
+    "preco_amazon_brl",
+    "url_amazon",
+    "preco_mercadolivre_brl",
+    "url_mercadolivre",
+    "preco_outras_lojas_brl",
+    "loja_outras",
+    "url_outras_lojas",
+    "mediana_90d_brl",
+    "menor_historico_brl",
+    "preco_anterior_brl",
 ]
 
 
@@ -72,6 +97,19 @@ class Oferta(OfertaBase):
     atualizado_em: str = field(
         default_factory=lambda: datetime.now().astimezone().isoformat(timespec="seconds")
     )
+    loja_menor_preco: str = "Ludopedia"
+    preco_ludopedia_brl: str = ""
+    url_ludopedia: str = ""
+    preco_amazon_brl: str = ""
+    url_amazon: str = ""
+    preco_mercadolivre_brl: str = ""
+    url_mercadolivre: str = ""
+    preco_outras_lojas_brl: str = ""
+    loja_outras: str = ""
+    url_outras_lojas: str = ""
+    mediana_90d_brl: str = ""
+    menor_historico_brl: str = ""
+    preco_anterior_brl: str = ""
 
 
 def _parse_data_atualizacao(valor: Optional[str]) -> Optional[datetime]:
@@ -97,13 +135,17 @@ def _preco_para_ordenacao(valor: Any) -> float:
     if not texto:
         return 0.0
     if "," in texto:
-        parsed = parse_preco_brl(texto if "," in texto else f"{texto},00")
+        parsed = parse_preco_brl(texto)
         if parsed is not None:
             return parsed
     try:
         return float(texto)
     except ValueError:
         return 0.0
+
+
+def _fmt_preco(valor: Optional[float]) -> str:
+    return f"{valor:.2f}" if valor is not None and valor > 0 else ""
 
 
 def carregar_registros_csv(caminho_csv: Path) -> list[dict]:
@@ -122,10 +164,9 @@ def filtrar_jogos_para_atualizar(
 ) -> tuple[list[ItemJogo], set[str], list[dict]]:
     """
     Retorna:
-      - lista de jogos que precisam ser consultados (não atualizados nas últimas `horas_minimas`
-        ou removidos manualmente do CSV)
-      - conjunto de chaves normalizadas de jogos que estão dentro da janela de `horas_minimas`
-      - registros existentes no CSV para reaproveitamento dos jogos não consultados
+      - lista de jogos que precisam ser consultados
+      - conjunto de chaves normalizadas de jogos dentro da janela de cache
+      - registros existentes no CSV para reaproveitamento e histórico de preços
     """
     registros_existentes = carregar_registros_csv(caminho_csv)
     if horas_minimas <= 0:
@@ -171,10 +212,7 @@ def montar_url_loja(
     log_url: bool = True,
 ) -> str:
     """Monta a URL da loja de BoardGames da Ludopedia filtrando pelo nome do jogo em `q`."""
-    params: dict[str, str] = {
-        "q": nome_jogo,
-        "o": ordenacao,
-    }
+    params: dict[str, str] = {"q": nome_jogo, "o": ordenacao}
     if apenas_venda_direta:
         params["tp_anuncio"] = "V"
     rota = ROTA_LOJA_BG if ROTA_LOJA_BG.startswith("/") else f"/{ROTA_LOJA_BG}"
@@ -187,7 +225,6 @@ def montar_url_loja(
 def resolver_url_jogo(
     nome_jogo: str, url_alvo: Optional[str] = None, log_url: bool = True
 ) -> str:
-    """Resolve e opcionalmente imprime a URL final de consulta do jogo."""
     if url_alvo:
         if log_url:
             print(f"[URL] {nome_jogo} -> {url_alvo}")
@@ -196,7 +233,6 @@ def resolver_url_jogo(
 
 
 def dormir_entre_requisicoes() -> None:
-    """Aguarda um intervalo aleatório entre chamadas."""
     time.sleep(random.uniform(DELAY_MIN_SEGUNDOS, DELAY_MAX_SEGUNDOS))
 
 
@@ -212,18 +248,91 @@ def _converter_para_ofertas_com_data(
             subtitulo=o.subtitulo,
             url=o.url,
             atualizado_em=timestamp_iso,
+            loja_menor_preco="Ludopedia",
+            preco_ludopedia_brl=_fmt_preco(o.preco),
+            url_ludopedia=o.url,
         )
         for o in ofertas_base
     ]
 
 
+def resultado_multi_loja_para_oferta(
+    res: ResultadoMultiLoja, timestamp_iso: Optional[str] = None
+) -> Optional[Oferta]:
+    """Converte um ResultadoMultiLoja na Oferta consolidada com menor preço entre lojas."""
+    menor = res.menor_oferta()
+    if menor is None:
+        return None
+
+    agora = timestamp_iso or datetime.now().astimezone().isoformat(timespec="seconds")
+    subtitulo = res.ludopedia.subtitulo if (menor.loja == "Ludopedia" and res.ludopedia) else ""
+
+    return Oferta(
+        jogo=res.jogo,
+        preco=menor.preco,
+        condicao=menor.condicao,
+        titulo_anuncio=menor.titulo or res.jogo,
+        subtitulo=subtitulo,
+        url=menor.url,
+        atualizado_em=agora,
+        loja_menor_preco=menor.loja,
+        preco_ludopedia_brl=_fmt_preco(res.ludopedia.preco if res.ludopedia else None),
+        url_ludopedia=res.ludopedia.url if res.ludopedia else "",
+        preco_amazon_brl=_fmt_preco(res.amazon.preco if res.amazon else None),
+        url_amazon=res.amazon.url if res.amazon else "",
+        preco_mercadolivre_brl=_fmt_preco(res.mercadolivre.preco if res.mercadolivre else None),
+        url_mercadolivre=res.mercadolivre.url if res.mercadolivre else "",
+        preco_outras_lojas_brl=_fmt_preco(res.outras_lojas.preco if res.outras_lojas else None),
+        loja_outras=res.outras_lojas.loja if res.outras_lojas else "",
+        url_outras_lojas=res.outras_lojas.url if res.outras_lojas else "",
+        mediana_90d_brl=_fmt_preco(res.mediana_90d_brl),
+        menor_historico_brl=_fmt_preco(res.menor_historico_brl),
+    )
+
+
+def buscar_ofertas_multi_loja_api(
+    jogos_pendentes: list[ItemJogo],
+    validar_anuncio: bool = True,
+    consultar_varejo: bool = True,
+) -> tuple[dict[str, list[Oferta]], set[str]]:
+    """
+    Coleta ofertas via API oficial da Ludopedia + RadarTabuleiro (Mercado Livre / lojas)
+    + Buscapé (Amazon / varejo), sem precisar abrir navegador Playwright.
+    """
+    resultados: dict[str, list[Oferta]] = {}
+    erros: set[str] = set()
+    if not jogos_pendentes:
+        return resultados, erros
+
+    with requests.Session() as session:
+        slug_map_rt = carregar_sitemap_radartabuleiro(session) if consultar_varejo else {}
+
+        for idx, item in enumerate(jogos_pendentes):
+            nome = item["nome"]
+            agora = datetime.now().astimezone().isoformat(timespec="seconds")
+            try:
+                res = consultar_todas_lojas_jogo(
+                    session,
+                    nome,
+                    slug_map_rt=slug_map_rt,
+                    validar_pagina_ludopedia=validar_anuncio,
+                    consultar_varejo=consultar_varejo,
+                )
+                oferta = resultado_multi_loja_para_oferta(res, timestamp_iso=agora)
+                resultados[nome] = [oferta] if oferta is not None else []
+            except Exception as exc:
+                print(f"[{nome}] Erro na coleta multi-loja: {exc}")
+                erros.add(nome)
+
+            if idx < len(jogos_pendentes) - 1:
+                dormir_entre_requisicoes()
+
+    return resultados, erros
+
+
 def _filtrar_ofertas_validando_pagina_playwright(
     page, nome_jogo: str, ofertas: list[Oferta], timeout_ms: int = 25000
 ) -> list[Oferta]:
-    """
-    Valida os candidatos em ordem de menor preço abrindo a página do anúncio
-    quando necessário para descartar expansões ou promo packs.
-    """
     for oferta in ofertas:
         if "/produto/" not in oferta.url:
             return [oferta]
@@ -246,7 +355,6 @@ def _filtrar_ofertas_validando_pagina_playwright(
 
 
 def _encontrar_id_jogo_exato(payload: dict[str, Any], nome_jogo: str) -> Optional[int]:
-    """Procura na lista agrupada `jogos` da API um jogo com nome exato (normalizado)."""
     alvo = normalizar_chave(nome_jogo)
     for item in payload.get("jogos") or []:
         if not isinstance(item, dict):
@@ -264,10 +372,6 @@ def _encontrar_id_jogo_exato(payload: dict[str, Any], nome_jogo: str) -> Optiona
 def _aguardar_resultados_ludopedia(
     page, payloads_capturados: list[dict[str, Any]], timeout_ms: int = 18000
 ) -> None:
-    """
-    Aguarda até que a API `/api/v1/anuncios` responda ou que os cards reais
-    sejam renderizados sem placeholders ('{{' ou 'PlaceHolder' / 'R$ 0,00').
-    """
     deadline = time.monotonic() + (timeout_ms / 1000.0)
     while time.monotonic() < deadline:
         if payloads_capturados:
@@ -290,7 +394,9 @@ def _aguardar_resultados_ludopedia(
                         && txt.includes('R$');
                 });
             }""",
-            timeout=max(2000, int((deadline - time.monotonic()) * 1000)) if time.monotonic() < deadline else 2500,
+            timeout=max(2000, int((deadline - time.monotonic()) * 1000))
+            if time.monotonic() < deadline
+            else 2500,
         )
         page.wait_for_timeout(400)
     except Exception:
@@ -304,7 +410,6 @@ def buscar_ofertas_requests(
     timeout: int = 20,
     debug_html_path: Optional[Path] = None,
 ) -> list[Oferta]:
-    """Consulta a loja da Ludopedia via requests + BeautifulSoup."""
     url = resolver_url_jogo(nome_jogo, url_alvo=url_alvo, log_url=True)
     resp = session.get(url, headers=HEADERS, timeout=timeout)
     resp.raise_for_status()
@@ -326,12 +431,6 @@ def buscar_ofertas_playwright_detalhado(
     caminho_csv: Optional[Path] = None,
     horas_minimas: float = 24.0,
 ) -> tuple[dict[str, list[Oferta]], set[str]]:
-    """
-    Coleta ofertas renderizando a página real no Chromium via Playwright,
-    capturando o JSON estruturado de `/api/v1/anuncios` (com fallback para HTML)
-    e filtrando pelo jogo exato em `jogos` agrupados quando necessário.
-    Retorna `(mapa_ofertas, nomes_com_erro)`.
-    """
     if not PLAYWRIGHT_DISPONIVEL:
         raise RuntimeError(
             "Playwright não está instalado. Instale com: pip install playwright && playwright install chromium"
@@ -384,9 +483,6 @@ def buscar_ofertas_playwright_detalhado(
                 if payloads_capturados:
                     payload = payloads_capturados[-1]
                     ofertas_base = parse_ofertas_api(payload, nome, url, debug=True)
-
-                    # Se não achou na página 1 mista (ex.: Wingspan com muitas expansões baratas),
-                    # tenta filtrar pela entidade exata do jogo na seção agrupada
                     if not ofertas_base and not item.get("url"):
                         id_jogo = _encontrar_id_jogo_exato(payload, nome)
                         if id_jogo is not None:
@@ -394,9 +490,7 @@ def buscar_ofertas_playwright_detalhado(
                             payloads_capturados.clear()
                             url_filtrada = f"{url}&id_jogo={id_jogo}"
                             page.goto(url_filtrada, wait_until="domcontentloaded", timeout=timeout_ms)
-                            _aguardar_resultados_ludopedia(
-                                page, payloads_capturados, timeout_ms=18000
-                            )
+                            _aguardar_resultados_ludopedia(page, payloads_capturados, timeout_ms=18000)
                             if payloads_capturados:
                                 ofertas_base = parse_ofertas_api(
                                     payloads_capturados[-1], nome, url_filtrada, debug=True
@@ -433,7 +527,6 @@ def buscar_ofertas_playwright(
     caminho_csv: Optional[Path] = None,
     horas_minimas: float = 24.0,
 ) -> dict[str, list[Oferta]]:
-    """Wrapper compatível retornando apenas o mapa de ofertas."""
     resultados, _ = buscar_ofertas_playwright_detalhado(
         jogos,
         timeout_ms=timeout_ms,
@@ -451,10 +544,17 @@ def salvar_csv(
     jogos_consultados_nomes: Optional[Iterable[str]] = None,
 ) -> None:
     """
-    Salva as ofertas em CSV ordenado por ordem alfabética do nome do jogo,
-    preservando registros anteriores de jogos que não foram consultados nesta execução
-    (e respeitando exclusões manuais no CSV).
+    Salva as ofertas em CSV ordenado alfabeticamente, preservando registros anteriores
+    não consultados nesta execução e guardando o preço anterior em `preco_anterior_brl`.
     """
+    preco_anterior_por_chave: dict[str, str] = {}
+    if registros_anteriores:
+        for row in registros_anteriores:
+            ch = normalizar_chave(row.get("jogo") or "")
+            pr = (row.get("preco") or "").strip()
+            if ch and pr:
+                preco_anterior_por_chave[ch] = pr
+
     novas_linhas: list[dict] = []
     chaves_atualizadas: set[str] = set()
 
@@ -468,7 +568,10 @@ def salvar_csv(
         d = asdict(o)
         if not d.get("atualizado_em"):
             d["atualizado_em"] = datetime.now().astimezone().isoformat(timespec="seconds")
-        chaves_atualizadas.add(normalizar_chave(d.get("jogo") or ""))
+        ch = normalizar_chave(d.get("jogo") or "")
+        chaves_atualizadas.add(ch)
+        if not d.get("preco_anterior_brl") and ch in preco_anterior_por_chave:
+            d["preco_anterior_brl"] = preco_anterior_por_chave[ch]
         novas_linhas.append({campo: d.get(campo, "") for campo in CAMPOS_CSV})
 
     linhas_finais: list[dict] = list(novas_linhas)
@@ -479,17 +582,7 @@ def salvar_csv(
             chave = normalizar_chave(jogo_nome)
             if not chave or chave in chaves_atualizadas:
                 continue
-            linhas_finais.append(
-                {
-                    "jogo": jogo_nome,
-                    "preco": (row.get("preco") or "").strip(),
-                    "condicao": (row.get("condicao") or "").strip(),
-                    "titulo_anuncio": (row.get("titulo_anuncio") or "").strip(),
-                    "subtitulo": (row.get("subtitulo") or "").strip(),
-                    "url": (row.get("url") or "").strip(),
-                    "atualizado_em": (row.get("atualizado_em") or "").strip(),
-                }
-            )
+            linhas_finais.append({campo: (row.get(campo) or "").strip() for campo in CAMPOS_CSV})
 
     if not linhas_finais:
         return

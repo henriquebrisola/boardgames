@@ -1,6 +1,22 @@
-# Monitor e Comparador de Preços de Board Games
+# Monitor e Comparador Unificado de Board Games
 
-Ferramenta em Python para coletar preços de jogos de tabuleiro base na **Ludopedia** (em `R$`), coletar anúncios ativos no **Mercado de Trocas da Nerdolada** (em **Nerdoletas**) e cruzar as duas bases para estimar a taxa de conversão **Nerdoleta ↔ Real** e identificar as melhores oportunidades de troca.
+Ferramenta em Python para monitorar preços de jogos de tabuleiro base em **múltiplas lojas** (**Ludopedia**, **Amazon**, **Mercado Livre** e lojas especializadas via **RadarTabuleiro** / **Buscapé**), cruzar com o **Mercado de Trocas** e **Leilões** da **Nerdolada**, filtrar jogos que você já possui ou marcou como favoritos na Ludopedia e alertar quando algum jogo fica **muito barato** em **Reais (R$)** ou em **Nerdoletas**.
+
+---
+
+## O que o projeto faz
+
+1. **Coleção Ludopedia (`colecao/`):** consulta a API oficial da Ludopedia para as abas `Tenho` e `Favoritos`, salva em `colecao/saida/colecao_ludopedia.csv` e **filtra ambos (`Tenho` e `Favoritos`)** dos resultados por padrão.
+2. **Monitoramento de Lojas (`monitor_lojas/`):**
+   - **Ludopedia** via API oficial (`/api/v1/anuncios`), filtrando apenas venda direta e jogos base (com fallback para Playwright caso não haja token).
+   - **Mercado Livre e Lojas Especializadas** (*Tubaleria*, *Caixinha Boardgames*, *Pira no Board Game*, *Alquimistas dos Jogos*, *Board Game Barato*, etc.) via **RadarTabuleiro**, incluindo mediana de 90 dias.
+   - **Amazon e Varejo** via **Buscapé**, com filtro de categoria e jogo base.
+   - Consolida o menor preço em `R$` entre todas as lojas em `monitor_lojas/saida/precos_lojas.csv`.
+3. **Monitoramento de Trocas (`monitor_trocas/`) e Leilões (`monitor_leiloes/`):** coleta anúncios ativos de `/mercado-de-trocas` e `/leiloes` da Nerdolada (com data/hora de expiração e quantidade de lances).
+4. **Alertas de "Muito Barato":**
+   - **Em Reais (`REAIS`):** avisa quando um jogo (fora da coleção) teve queda `>= 15%` frente à coleta anterior, está `>= 20%` abaixo da mediana de 90 dias ou `>= 20%` abaixo da 2ª loja mais barata.
+   - **Em Nerdoletas (`NERDOLETAS`):** considera **todos os anúncios do Mercado de Trocas** e **apenas leilões que expiram nas próximas 24 horas**, alertando quando a relação `R$/Nerdoleta` supera em `>= 35%` a mediana de mercado.
+5. **Visão Unificada na Raiz:** gera o arquivo `comparacao_unificada.csv` diretamente na raiz do projeto com a coluna `origem` (`troca` ou `leilao`) e imprime o resumo no terminal.
 
 ---
 
@@ -8,153 +24,99 @@ Ferramenta em Python para coletar preços de jogos de tabuleiro base na **Ludope
 
 ```text
 boardgames/
-├── comparar_mercados.py              # Orquestrador e comparador Mercado de Trocas ↔ Ludopedia
-├── comparar_leiloes.py               # Orquestrador e comparador Leilões Nerdolada ↔ Ludopedia
-├── ludopedia_monitor/
+├── executar.py                       # Comando único (executa tudo de ponta a ponta)
+├── comparador.py                     # Comparação unificada, filtro da coleção e alertas
+├── comparacao_unificada.csv          # Saída unificada na raiz (ignorada no .gitignore)
+├── .env                              # Credenciais locais da API da Ludopedia (ignorado no .gitignore)
+├── .gitignore                        # Ignora todos *.csv, __pycache__, .env e caches
+├── colecao/
 │   ├── __init__.py
-│   ├── config.py                     # Configurações, filtros de jogo base, delays e caminhos
-│   ├── jogos.py                      # Lista de jogos monitorados (sincronizada automaticamente)
-│   ├── parser.py                     # Parse da API/HTML da Ludopedia e filtros anti-expansão/leilão
-│   ├── coletor.py                    # Coleta via Playwright/requests, cache 24h e exportação CSV
-│   ├── main.py                       # CLI do monitor da Ludopedia
+│   ├── ludopedia_colecao.py          # Consulta oficial da coleção (Tenho e Favoritos)
 │   └── saida/
-│       └── precos_ludopedia.csv      # Menores preços encontrados na Ludopedia
+│       └── colecao_ludopedia.csv
+├── monitor_lojas/
+│   ├── __init__.py
+│   ├── config.py                     # Configurações, carregamento do .env e limiares de alerta
+│   ├── jogos.py                      # Lista de jogos monitorados (sincronizada automaticamente)
+│   ├── parser.py                     # Filtros anti-expansão, anti-acessório e anti-leilão
+│   ├── lojas.py                      # Extratores: Ludopedia API, RadarTabuleiro e Buscapé
+│   ├── coletor.py                    # Coleta multi-loja com cache 24h e histórico de preços
+│   ├── main.py                       # CLI individual do monitoramento de lojas
+│   └── saida/
+│       └── precos_lojas.csv          # Menores preços consolidados entre todas as lojas
 ├── monitor_trocas/
 │   ├── __init__.py
-│   ├── nerdolada_trocas.py           # Scraper do Mercado de Trocas da Nerdolada
+│   ├── nerdolada_trocas.py           # Scraper de /mercado-de-trocas
 │   └── saida/
-│       ├── nerdolada_trocas.csv      # Todos os anúncios ativos encontrados
-│       └── nerdolada_trocas_menores.csv  # Menor valor em Nerdoletas por jogo
+│       ├── nerdolada_trocas.csv
+│       └── nerdolada_trocas_menores.csv
 ├── monitor_leiloes/
 │   ├── __init__.py
-│   ├── nerdolada_leiloes.py          # Scraper dos leilões da Nerdolada (/leiloes)
+│   ├── nerdolada_leiloes.py          # Scraper de /leiloes (com data/hora de expiração)
 │   └── saida/
-│       └── nerdolada_leiloes.csv     # Leilões ordenados por data/hora de expiração
-├── saida/
-│   ├── comparacao_mercados.csv       # Cruzamento Mercado de Trocas ↔ Ludopedia
-│   └── comparacao_leiloes.csv        # Cruzamento Leilões Nerdolada ↔ Ludopedia (por expiração)
+│       └── nerdolada_leiloes.csv
 └── tests/
     └── test_boardgames.py            # Testes unitários offline
 ```
 
 ---
 
-## Requisitos e Instalação
+## Requisitos e Configuração
 
-- **Python 3.11+** (testado no Python 3.14)
-- Dependências externas:
+- **Python 3.11+**
+- Dependências:
 
 ```bash
 pip install requests beautifulsoup4 playwright
 playwright install chromium
 ```
 
+- **Token da API da Ludopedia:** configure no arquivo `.env` na raiz do projeto (não versionado no Git):
+
+```env
+LUDOPEDIA_APP_ID=...
+LUDOPEDIA_APP_KEY=...
+LUDOPEDIA_ACCESS_TOKEN=...
+LUDOPEDIA_USUARIO=hickbrisola
+```
+
 ---
 
 ## Como Usar
 
-Execute sempre a partir da raiz do repositório (`boardgames/`).
+Execute sempre a partir da raiz (`boardgames/`).
 
-### 1. Mercado de Trocas (Nerdolada ↔ Ludopedia)
+### Comando único (recomendado)
 
-**Pipeline completo** (coleta Nerdolada Trocas → sincroniza `jogos.py` → coleta Ludopedia respeitando cache de 24h → gera `saida/comparacao_mercados.csv`):
+Executa todo o fluxo em sequência: **Coleção (`Tenho` + `Favoritos`) → Nerdolada Trocas → Nerdolada Leilões → Sincronização de jogos → Preços multi-loja → `comparacao_unificada.csv` + Alertas**:
+
 ```bash
-py comparar_mercados.py --executar-coletas
+py executar.py
 ```
 
-Para forçar a recoleta completa na Ludopedia ignorando o cache de 24h:
+Opções úteis do comando único:
 ```bash
-py comparar_mercados.py --executar-coletas --forcar-ludopedia
+py executar.py --force               # Ignora cache de 24h e recoleta preços de todas as lojas
+py executar.py --so-comparar         # Apenas recalcula comparacao_unificada.csv e alertas com os CSVs locais
+py executar.py --ordenar expiracao   # Ordena priorizando leilões próximos do vencimento
+py executar.py --ordenar jogo        # Ordena alfabeticamente
+py executar.py --incluir-colecao     # Mostra também jogos das abas Tenho e Favoritos
+py executar.py --incluir-encerrados  # Inclui leilões já expirados
+py executar.py --apenas-ludopedia    # Consulta apenas a Ludopedia (pula Amazon/ML/lojas)
 ```
 
-**Apenas comparar os CSVs já coletados** (sem acessar os sites):
+### Scripts individuais (opcional)
+
 ```bash
-py comparar_mercados.py
-```
-
-Opções disponíveis:
-- `--condicao novo|usado`: filtra a condição considerada na Ludopedia.
-- `--ordenar melhor_taxa|valor_nd|jogo`: ordenação de `saida/comparacao_mercados.csv` (padrão: `melhor_taxa`).
-- `--sem-atualizar-jogos`: evita adicionar novos jogos em `ludopedia_monitor/jogos.py`.
-
-### 2. Leilões (Nerdolada ↔ Ludopedia)
-
-**Pipeline completo** (coleta Nerdolada Leilões → sincroniza `jogos.py` → coleta Ludopedia respeitando cache de 24h → gera `saida/comparacao_leiloes.csv` ordenado por expiração):
-```bash
-py comparar_leiloes.py --executar-coletas
-```
-
-Para forçar a recoleta completa na Ludopedia ignorando o cache de 24h:
-```bash
-py comparar_leiloes.py --executar-coletas --forcar-ludopedia
-```
-
-**Apenas comparar os CSVs já coletados** (sem acessar os sites):
-```bash
-py comparar_leiloes.py
-```
-
-Opções disponíveis:
-- `--incluir-encerrados`: inclui na coleta e na comparação leilões cujo prazo já expirou.
-- `--condicao novo|usado`: filtra a condição considerada na Ludopedia.
-- `--sem-atualizar-jogos`: evita adicionar novos jogos em `ludopedia_monitor/jogos.py`.
-
-### 3. Executar os coletores individualmente
-
-**Nerdolada Trocas** (usa `requests` e recorre ao Playwright automaticamente se necessário):
-```bash
+py colecao/ludopedia_colecao.py
+py -m monitor_lojas.main --jogo "Wingspan" --force
 py monitor_trocas/nerdolada_trocas.py
-py monitor_trocas/nerdolada_trocas.py --playwright   # força Playwright
-```
-
-**Nerdolada Leilões** (coleta `/leiloes` e ordena pela data/hora de expiração):
-```bash
 py monitor_leiloes/nerdolada_leiloes.py
-py monitor_leiloes/nerdolada_leiloes.py --incluir-encerrados
 ```
-
-**Ludopedia** (usa Playwright para capturar `/api/v1/anuncios` com fallback de jogo agrupado por `id_jogo`):
-```bash
-py -m ludopedia_monitor.main
-py -m ludopedia_monitor.main --force
-py -m ludopedia_monitor.main --jogo "Wingspan" --force
-py -m ludopedia_monitor.main --horas 12
-py -m ludopedia_monitor.main --sem-validar-pagina
-```
-
----
-
-## Como Funcionam os Filtros e o Cruzamento
-
-### Ludopedia (`ludopedia_monitor`)
-- **Somente venda direta:** consulta com `tp_anuncio=V` (além de filtro local contra leilões).
-- **Apenas jogo base:** descarta acessórios, inserts, sleeves, tokens 3D, promos, expansões e combos de múltiplos jogos (`NON_BASE_KEYWORDS` e `SUBTITLE_NON_BASE_KEYWORDS` em `config.py`), permitindo sufixos seguros no título como `(PT-BR)`, `lacrado` ou `sleevados`.
-- **Fallback por jogo agrupado:** se a primeira página mista tiver apenas expansões/acessórios (ex.: *Wingspan*), busca o `id_jogo` exato retornado pela busca e refaz a consulta filtrada para aquele jogo.
-- **Cache incremental de 24h:** pula jogos atualizados recentemente e preserva registros anteriores no CSV mesmo se alguma consulta pontual falhar.
-
-### Nerdolada Trocas (`monitor_trocas`) e Leilões (`monitor_leiloes`)
-- **Trocas (`/mercado-de-trocas`):** extrai anúncios ativos, ignorando itens encerrados/cancelados (`cancelado`, `trocado`, `vendido`, `concluido`, `finalizado`, `encerrado`, `pausado`) e acessórios/expansões (com correspondência por fronteira de palavra).
-- **Leilões (`/leiloes`):** extrai valor do lance atual/inicial, quantidade de lances, condição (`novo`/`usado`) e data/hora de expiração (`data-fim`), filtrando acessórios/expansões e leilões já encerrados por padrão.
-
-### Comparações (`comparar_mercados.py` e `comparar_leiloes.py`)
-- **Trocas ↔ Ludopedia (`comparar_mercados.py`):** cruza o menor valor em Nerdoletas com o menor preço em `R$`, detecta **placeholders** (`>= 9000` NL) e **outliers estatísticos** (IQR em `R$/NL`), e exibe mediana, média, taxa ponderada (`∑R$ / ∑NL`) e Top 5 oportunidades.
-- **Leilões ↔ Ludopedia (`comparar_leiloes.py`):** cruza cada leilão ativo com o menor preço na Ludopedia e ordena o resultado pela data/hora de expiração crescente (com desempate pela melhor relação `R$/NL`).
-
----
-
-## Arquivos de Saída (CSV)
-
-- `ludopedia_monitor/saida/precos_ludopedia.csv`: `jogo, preco, condicao, titulo_anuncio, subtitulo, url, atualizado_em`
-- `monitor_trocas/saida/nerdolada_trocas.csv` e `nerdolada_trocas_menores.csv`: `jogo, valor_nerdoletas, vendedor, status, url`
-- `monitor_leiloes/saida/nerdolada_leiloes.csv`: `jogo, lance_nerdoletas, lances, condicao, expira_em, status, url`
-- `saida/comparacao_mercados.csv`: `jogo, valor_nerdoletas, preco_ludopedia_brl, condicao_ludopedia, brl_por_nerdoleta, nerdoletas_por_brl, vendedor_nerdolada, outlier, url_nerdolada, url_ludopedia`
-- `saida/comparacao_leiloes.csv`: `expira_em, jogo, condicao_leilao, lance_nerdoletas, lances, preco_ludopedia_brl, condicao_ludopedia, brl_por_nerdoleta, nerdoletas_por_brl, status, url_leilao, url_ludopedia`
 
 ---
 
 ## Testes
-
-Para rodar a suíte de testes unitários offline:
 
 ```bash
 py -m unittest discover -s tests -v

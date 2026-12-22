@@ -1,0 +1,113 @@
+import argparse
+
+from colecao.ludopedia_colecao import atualizar_colecao_ludopedia, carregar_colecao_csv
+from comparador import (
+    gerar_comparacao_unificada,
+    imprimir_resumo_unificado,
+    sincronizar_jogos_py,
+)
+from monitor_leiloes.nerdolada_leiloes import executar_coleta_leiloes
+from monitor_lojas.config import LUDOPEDIA_ACCESS_TOKEN
+from monitor_lojas.main import executar_monitoramento
+from monitor_trocas.nerdolada_trocas import executar_coleta_trocas
+
+
+def executar_tudo(
+    so_comparar: bool = False,
+    forcar_precos: bool = False,
+    horas_cache: float = 24.0,
+    incluir_colecao: bool = False,
+    incluir_encerrados: bool = False,
+    apenas_ludopedia: bool = False,
+    ordenar_por: str = "oportunidade",
+) -> dict:
+    if not so_comparar:
+        if LUDOPEDIA_ACCESS_TOKEN:
+            _, chaves_tenho, chaves_favoritos = atualizar_colecao_ludopedia()
+        else:
+            print("[AVISO] LUDOPEDIA_ACCESS_TOKEN ausente; usando coleção em cache se existir.")
+            _, chaves_tenho, chaves_favoritos = carregar_colecao_csv()
+
+        chaves_colecao = chaves_tenho | chaves_favoritos
+
+        trocas = executar_coleta_trocas()
+        leiloes = executar_coleta_leiloes(incluir_encerrados=incluir_encerrados)
+
+        nomes_para_monitorar = [a.jogo for a in trocas] + [l.jogo for l in leiloes]
+        jogos_lista, adicionados = sincronizar_jogos_py(
+            nomes_para_monitorar, chaves_colecao=chaves_colecao
+        )
+        print(
+            f"[JOGOS] {len(jogos_lista)} jogo(s) monitorado(s) ({adicionados} novo(s))."
+        )
+
+        executar_monitoramento(
+            horas_minimas=0.0 if forcar_precos else horas_cache,
+            consultar_varejo=not apenas_ludopedia,
+        )
+
+    resumo = gerar_comparacao_unificada(
+        incluir_colecao=incluir_colecao,
+        incluir_encerrados=incluir_encerrados,
+        ordenar_por=ordenar_por,
+    )
+    imprimir_resumo_unificado(resumo)
+    return resumo
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Comando único: atualiza coleção, coleta lojas/Nerdolada, gera comparação unificada e alertas."
+    )
+    parser.add_argument(
+        "--so-comparar",
+        action="store_true",
+        help="Não faz novas coletas online; apenas gera a comparação unificada com os CSVs atuais.",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Ignora o cache de 24h e recoleta os preços de todos os jogos.",
+    )
+    parser.add_argument(
+        "--horas",
+        type=float,
+        default=24.0,
+        help="Janela do cache de preços em horas (padrão: 24).",
+    )
+    parser.add_argument(
+        "--incluir-colecao",
+        action="store_true",
+        help="Mantém nos resultados os jogos da coleção (Tenho e Favoritos).",
+    )
+    parser.add_argument(
+        "--incluir-encerrados",
+        action="store_true",
+        help="Inclui leilões já encerrados.",
+    )
+    parser.add_argument(
+        "--apenas-ludopedia",
+        action="store_true",
+        help="Consulta apenas a Ludopedia (pula Amazon, Mercado Livre e lojas parceiras).",
+    )
+    parser.add_argument(
+        "--ordenar",
+        choices=["oportunidade", "expiracao", "jogo"],
+        default="oportunidade",
+        help="Ordenação da saída unificada (padrão: oportunidade).",
+    )
+    args = parser.parse_args()
+
+    executar_tudo(
+        so_comparar=args.so_comparar,
+        forcar_precos=args.force,
+        horas_cache=args.horas,
+        incluir_colecao=args.incluir_colecao,
+        incluir_encerrados=args.incluir_encerrados,
+        apenas_ludopedia=args.apenas_ludopedia,
+        ordenar_por=args.ordenar,
+    )
+
+
+if __name__ == "__main__":
+    main()

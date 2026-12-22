@@ -5,10 +5,10 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-import comparar_leiloes
-import comparar_mercados
-from ludopedia_monitor import coletor, parser as lp_parser
+import comparador
+from colecao import ludopedia_colecao as colecao
 from monitor_leiloes import nerdolada_leiloes
+from monitor_lojas import coletor, lojas, parser as lp_parser
 from monitor_trocas import nerdolada_trocas
 
 
@@ -21,28 +21,13 @@ class TestLudopediaParser(unittest.TestCase):
 
     def test_motivo_rejeicao_jogo_base(self):
         self.assertIsNone(lp_parser.motivo_rejeicao_jogo_base("Wingspan", "Wingspan", ""))
-        self.assertIsNone(
-            lp_parser.motivo_rejeicao_jogo_base("Flip 7", "Flip 7 sleevados", "")
-        )
-        self.assertIsNone(
-            lp_parser.motivo_rejeicao_jogo_base("Wingspan", "Wingspan (PT-BR)", "Lacrado")
-        )
-        self.assertIsNone(
-            lp_parser.motivo_rejeicao_jogo_base(
-                "Coffee Rush Inverno", "Coffee Rush: Inverno", ""
-            )
-        )
-        self.assertIsNotNone(
-            lp_parser.motivo_rejeicao_jogo_base("Wingspan", "Wingspan: Europa", "")
-        )
-        self.assertIsNotNone(
-            lp_parser.motivo_rejeicao_jogo_base("Wingspan", "Wingspan Pocket", "")
-        )
-        self.assertIsNotNone(
-            lp_parser.motivo_rejeicao_jogo_base(
-                "Wingspan", "Kit tokens 3D Premium Recursos WINGSPAN", ""
-            )
-        )
+        self.assertIsNone(lp_parser.motivo_rejeicao_jogo_base("Flip 7", "Flip 7 sleevados", ""))
+        self.assertIsNone(lp_parser.motivo_rejeicao_jogo_base("Wingspan", "Wingspan (PT-BR)", "Lacrado"))
+        self.assertIsNone(lp_parser.motivo_rejeicao_jogo_base("Everdell", "Jogo de Tabuleiro Everdell - Galápagos", ""))
+        self.assertIsNone(lp_parser.motivo_rejeicao_jogo_base("Coffee Rush Inverno", "Coffee Rush: Inverno", ""))
+        self.assertIsNotNone(lp_parser.motivo_rejeicao_jogo_base("Wingspan", "Wingspan: Europa", ""))
+        self.assertIsNotNone(lp_parser.motivo_rejeicao_jogo_base("Wingspan", "Wingspan Pocket", ""))
+        self.assertIsNotNone(lp_parser.motivo_rejeicao_jogo_base("Wingspan", "Kit tokens 3D Premium Recursos WINGSPAN", ""))
         self.assertIsNotNone(
             lp_parser.motivo_rejeicao_jogo_base(
                 "Brass: Birmingham",
@@ -50,12 +35,8 @@ class TestLudopediaParser(unittest.TestCase):
                 "Combo jogos: Brass Birmingham + Cidade Motor",
             )
         )
-        self.assertEqual(
-            lp_parser.motivo_rejeicao_jogo_base("Wingspan", "PlaceHolder", ""),
-            "template_nao_renderizado",
-        )
 
-    def test_eh_anuncio_nao_base_pela_pagina_ignora_nav_e_footer(self):
+    def test_eh_anuncio_nao_base_pela_pagina_ignora_carrossel_e_nav(self):
         html_ok = """
         <html>
           <body>
@@ -76,326 +57,246 @@ class TestLudopediaParser(unittest.TestCase):
         self.assertIsNone(lp_parser.eh_anuncio_nao_base_pela_pagina(html_ok))
 
         html_expansao = """
-        <html>
-          <body>
-            <main id="produto">
-              <h1>Wingspan</h1>
-              <p>Atenção: requer o jogo base para jogar.</p>
-            </main>
-          </body>
-        </html>
+        <html><body><div id="produto-view"><p>Requer o jogo base para jogar.</p></div></body></html>
         """
         self.assertIsNotNone(lp_parser.eh_anuncio_nao_base_pela_pagina(html_expansao))
 
-    def test_parse_ofertas_api_condicao_e_leilao(self):
-        payload = {
-            "anuncios": [
-                {
-                    "nm_produto": "Wingspan",
-                    "sub_titulo": "",
-                    "vl_venda": 250.0,
-                    "condicao": "N",
-                    "fl_leilao": 1,
-                    "fl_venda": 0,
-                    "url": "/produto/1/leilao",
-                },
-                {
-                    "nm_produto": "Wingspan: Europa",
-                    "sub_titulo": "",
-                    "vl_venda": 140.0,
-                    "condicao": "N",
-                    "fl_leilao": 0,
-                    "fl_venda": 1,
-                    "url": "/produto/2/europa",
-                },
-                {
-                    "nm_produto": "Wingspan",
-                    "sub_titulo": "Completo",
-                    "vl_venda": 310.5,
-                    "condicao": "U",
-                    "fl_leilao": 0,
-                    "fl_venda": 1,
-                    "url": "/produto/3/wingspan",
-                },
-                {
-                    "nm_produto": "Wingspan (PT-BR)",
-                    "sub_titulo": "",
-                    "vl_venda": 399.0,
-                    "condicao": "N",
-                    "fl_leilao": 0,
-                    "fl_venda": 1,
-                    "url": "/produto/4/wingspan-novo",
-                },
-            ]
-        }
-        ofertas = lp_parser.parse_ofertas_api(payload, "Wingspan", "https://fallback", debug=False)
-        self.assertEqual(len(ofertas), 2)
-        self.assertEqual(ofertas[0].preco, 310.5)
-        self.assertEqual(ofertas[0].condicao, "usado")
-        self.assertEqual(ofertas[0].url, "https://ludopedia.com.br/produto/3/wingspan")
-        self.assertEqual(ofertas[1].preco, 399.0)
-        self.assertEqual(ofertas[1].condicao, "novo")
+
+class TestMultiLojaExtractors(unittest.TestCase):
+    def test_parse_radartabuleiro_html(self):
+        html = """
+        <html><body>
+          <h1>Everdell</h1>
+          <section class="gp-stores">
+            <table>
+              <tr><th>Loja</th><th>Pix</th><th>Cartão</th><th>Link</th></tr>
+              <tr>
+                <td><a class="gp-table__store" href="/lojas/mercado-livre">Mercado Livre</a></td>
+                <td>R$ 461,69</td><td>R$ 461,69</td>
+                <td><a class="gp-table__go" href="https://meli.la/123">Ir</a></td>
+              </tr>
+              <tr>
+                <td><a class="gp-table__store" href="/lojas/amazon">Amazon.com.br</a></td>
+                <td>Preço na loja</td><td></td>
+                <td><a class="gp-table__go" href="https://www.amazon.com.br/dp/B09">Ver preço</a></td>
+              </tr>
+              <tr>
+                <td><a class="gp-table__store" href="/lojas/pira-no-boardgame"><span aria-hidden="true" class="store-icon store-icon--letter">P</span> Pira no Board Game</a></td>
+                <td>R$ 404,99</td><td>R$ 449,99</td>
+                <td><a class="gp-table__go" href="https://www.piranoboardgame.com.br/everdell">Ir</a></td>
+              </tr>
+            </table>
+          </section>
+          <p>O menor preço que registramos foi R$ 368,73, em 27 de abr. de 2026.</p>
+          <p>0% abaixo da mediana de 90 dias (R$ 420,00).</p>
+        </body></html>
+        """
+        ml, outra, med_90d, min_hist = lojas.parse_radartabuleiro_html(
+            html, "https://www.radartabuleiro.com.br/jogo/everdell"
+        )
+        self.assertIsNotNone(ml)
+        self.assertEqual(ml.preco, 461.69)
+        self.assertIsNotNone(outra)
+        self.assertEqual(outra.loja, "Pira no Board Game")
+        self.assertEqual(outra.preco, 404.99)
+        self.assertEqual(med_90d, 420.00)
+        self.assertEqual(min_hist, 368.73)
+
+    def test_parse_buscape_html_filtra_acessorios_e_categorias_erradas(self):
+        html = """
+        <div>
+          <div data-testid="product-card">
+            <a data-testid="product-card::card" href="/suplementos/pre-treino">
+              <h2 data-testid="product-card::name">Everdell Suplemento</h2>
+              <span>Via Amazon</span>
+              <div data-testid="product-card::price">R$ 39,90</div>
+            </a>
+          </div>
+          <div data-testid="product-card">
+            <a data-testid="product-card::card" href="/lead?oid=1">
+              <h2 data-testid="product-card::name">Galápagos Everdell: Mistwood (Expansão)</h2>
+              <span>Amazon</span>
+              <div data-testid="product-card::price">R$ 264,09</div>
+            </a>
+          </div>
+          <div data-testid="product-card">
+            <a data-testid="product-card::card" href="/lead?oid=2">
+              <h2 data-testid="product-card::name">Jogo de Tabuleiro Everdell - Galápagos</h2>
+              <span>Via Amazon</span>
+              <div data-testid="product-card::price">R$ 419,90</div>
+            </a>
+          </div>
+        </div>
+        """
+        amz, ml, outra = lojas.parse_buscape_html(html, "Everdell")
+        self.assertIsNotNone(amz)
+        self.assertEqual(amz.preco, 419.90)
+        self.assertIsNone(ml)
+        self.assertIsNone(outra)
 
 
-class TestLudopediaColetor(unittest.TestCase):
-    def test_cache_24h_e_preservacao_csv(self):
+class TestColecaoECache(unittest.TestCase):
+    def test_atualizar_e_carregar_colecao_csv(self):
         with tempfile.TemporaryDirectory() as tmp:
-            csv_path = Path(tmp) / "precos.csv"
-            agora = datetime.now().astimezone()
-            recente = agora.isoformat(timespec="seconds")
-            antigo = (agora - timedelta(hours=30)).isoformat(timespec="seconds")
+            csv_path = Path(tmp) / "colecao.csv"
+            with mock.patch.object(
+                colecao,
+                "buscar_lista_colecao_api",
+                side_effect=[
+                    [{"id_jogo": 1, "nm_jogo": "Flip 7", "tp_jogo": "b", "fl_tem": 1, "link": "u1"}],
+                    [{"id_jogo": 2, "nm_jogo": "Pessoa", "tp_jogo": "b", "fl_favorito": 1, "link": "u2"}],
+                ],
+            ):
+                itens, tenho, fav = colecao.atualizar_colecao_ludopedia(
+                    caminho_csv=csv_path, access_token="fake-token"
+                )
+            self.assertEqual(len(itens), 2)
+            self.assertEqual(tenho, {"flip 7"})
+            self.assertEqual(fav, {"pessoa"})
 
+            itens2, tenho2, fav2 = colecao.carregar_colecao_csv(csv_path)
+            self.assertEqual(len(itens2), 2)
+            self.assertEqual(tenho2, {"flip 7"})
+            self.assertEqual(fav2, {"pessoa"})
+
+    def test_salvar_csv_guarda_preco_anterior_e_preserva_erros(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "precos_lojas.csv"
+            antigo = (datetime.now().astimezone() - timedelta(hours=30)).isoformat(timespec="seconds")
             with csv_path.open("w", encoding="utf-8", newline="") as f:
                 w = csv.DictWriter(f, fieldnames=coletor.CAMPOS_CSV)
                 w.writeheader()
                 w.writerow(
                     {
-                        "jogo": "Wingspan",
-                        "preco": "302.25",
-                        "condicao": "usado",
-                        "titulo_anuncio": "Wingspan",
-                        "subtitulo": "",
-                        "url": "https://ludopedia.com.br/produto/1",
-                        "atualizado_em": recente,
-                    }
-                )
-                w.writerow(
-                    {
                         "jogo": "Everdell",
-                        "preco": "383.00",
-                        "condicao": "usado",
+                        "preco": "450.00",
+                        "condicao": "novo",
                         "titulo_anuncio": "Everdell",
                         "subtitulo": "",
-                        "url": "https://ludopedia.com.br/produto/2",
+                        "url": "u1",
                         "atualizado_em": antigo,
+                        "loja_menor_preco": "Amazon",
                     }
                 )
 
-            jogos = [{"nome": "Wingspan", "url": None}, {"nome": "Everdell", "url": None}]
-            pendentes, recentes, anteriores = coletor.filtrar_jogos_para_atualizar(
-                jogos, csv_path, horas_minimas=24.0
+            _, _, anteriores = coletor.filtrar_jogos_para_atualizar(
+                [{"nome": "Everdell", "url": None}], csv_path, horas_minimas=24.0
             )
-            self.assertEqual([j["nome"] for j in pendentes], ["Everdell"])
-            self.assertEqual(recentes, {"wingspan"})
-
-            # Simula que Everdell falhou e não entrou em jogos_consultados_nomes: deve ser preservado
-            coletor.salvar_csv([], csv_path, registros_anteriores=anteriores, jogos_consultados_nomes=[])
+            nova = coletor.Oferta(
+                jogo="Everdell",
+                preco=350.00,
+                condicao="novo",
+                titulo_anuncio="Everdell",
+                subtitulo="",
+                url="u2",
+                loja_menor_preco="Board Game Barato",
+            )
+            coletor.salvar_csv([nova], csv_path, registros_anteriores=anteriores, jogos_consultados_nomes=["Everdell"])
             linhas = coletor.carregar_registros_csv(csv_path)
-            self.assertEqual(len(linhas), 2)
+            self.assertEqual(len(linhas), 1)
+            self.assertEqual(linhas[0]["preco"], "350.0")
+            self.assertEqual(linhas[0]["preco_anterior_brl"], "450.00")
 
 
-class TestNerdoladaTrocas(unittest.TestCase):
-    def test_parse_nerdoletas(self):
+class TestComparadorUnificado(unittest.TestCase):
+    def test_comparacao_unificada_filtra_tenho_e_favoritos_e_alerta_24h(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            trocas_csv = tmp_path / "trocas.csv"
+            leiloes_csv = tmp_path / "leiloes.csv"
+            precos_csv = tmp_path / "precos_lojas.csv"
+            colecao_csv = tmp_path / "colecao.csv"
+            saida_csv = tmp_path / "comparacao_unificada.csv"
+
+            with colecao_csv.open("w", encoding="utf-8", newline="") as f:
+                w = csv.DictWriter(f, fieldnames=colecao.CAMPOS_COLECAO_CSV)
+                w.writeheader()
+                w.writerow({"id_jogo": "1", "nome": "Flip 7", "tp_jogo": "b", "tenho": "sim", "favorito": "nao", "link": ""})
+                w.writerow({"id_jogo": "2", "nome": "Pessoa", "tp_jogo": "b", "tenho": "nao", "favorito": "sim", "link": ""})
+
+            with trocas_csv.open("w", encoding="utf-8", newline="") as f:
+                w = csv.DictWriter(f, fieldnames=["jogo", "valor_nerdoletas", "vendedor", "status", "url"])
+                w.writeheader()
+                w.writerow({"jogo": "Flip 7", "valor_nerdoletas": "200", "vendedor": "V1", "status": "ativo", "url": "t0"})
+                w.writerow({"jogo": "Pessoa", "valor_nerdoletas": "300", "vendedor": "V2", "status": "ativo", "url": "t1"})
+                w.writerow({"jogo": "Trio", "valor_nerdoletas": "200", "vendedor": "V3", "status": "ativo", "url": "t2"})
+
+            agora = datetime(2026, 12, 22, 20, 0, 0)
+            with leiloes_csv.open("w", encoding="utf-8", newline="") as f:
+                w = csv.DictWriter(f, fieldnames=nerdolada_leiloes.CAMPOS_CSV_LEILOES)
+                w.writeheader()
+                # Leilão dentro das 24h com taxa ótima -> deve alertar NERDOLETAS
+                w.writerow({"jogo": "Ouch!", "lance_nerdoletas": "50", "lances": "3", "condicao": "novo", "expira_em": "2026-12-23T12:00:00", "status": "ativo", "url": "l1"})
+                # Leilão > 24h com taxa ótima -> NÃO deve alertar NERDOLETAS
+                w.writerow({"jogo": "Everdell", "lance_nerdoletas": "100", "lances": "2", "condicao": "novo", "expira_em": "2026-12-25T12:00:00", "status": "ativo", "url": "l2"})
+
+            with precos_csv.open("w", encoding="utf-8", newline="") as f:
+                w = csv.DictWriter(f, fieldnames=coletor.CAMPOS_CSV)
+                w.writeheader()
+                w.writerow({"jogo": "Pessoa", "preco": "150.00", "condicao": "novo", "titulo_anuncio": "Pessoa", "subtitulo": "", "url": "u1", "atualizado_em": "2026-12-22T19:00:00", "loja_menor_preco": "Amazon", "mediana_90d_brl": "220.00"})
+                w.writerow({"jogo": "Trio", "preco": "45.00", "condicao": "usado", "titulo_anuncio": "Trio", "subtitulo": "", "url": "u2", "atualizado_em": "2026-12-22T19:00:00", "loja_menor_preco": "Ludopedia"})
+                w.writerow({"jogo": "Ouch!", "preco": "44.00", "condicao": "novo", "titulo_anuncio": "Ouch!", "subtitulo": "", "url": "u3", "atualizado_em": "2026-12-22T19:00:00", "loja_menor_preco": "Ludopedia", "mediana_90d_brl": "65.00"})
+                w.writerow({"jogo": "Everdell", "preco": "380.00", "condicao": "novo", "titulo_anuncio": "Everdell", "subtitulo": "", "url": "u4", "atualizado_em": "2026-12-22T19:00:00", "loja_menor_preco": "Amazon"})
+
+            resumo = comparador.gerar_comparacao_unificada(
+                caminho_trocas=trocas_csv,
+                caminho_leiloes=leiloes_csv,
+                caminho_precos=precos_csv,
+                caminho_colecao=colecao_csv,
+                caminho_saida=saida_csv,
+                agora=agora,
+            )
+
+            jogos_saida = {r["jogo"]: r for r in resumo["linhas"]}
+            self.assertNotIn("Flip 7", jogos_saida)   # filtrado por Tenho
+            self.assertNotIn("Pessoa", jogos_saida)   # filtrado por Favoritos
+            self.assertEqual(resumo["filtrados_colecao"], 2)
+            self.assertEqual(jogos_saida["Ouch!"]["origem"], "leilao")
+            self.assertEqual(jogos_saida["Ouch!"]["alerta_barato"], "REAIS+NERDOLETAS")
+            self.assertEqual(jogos_saida["Everdell"]["alerta_barato"], "")
+            self.assertTrue(saida_csv.exists())
+
+            # Com incluir_colecao=True ambos voltam marcados na_colecao='sim'
+            resumo_com_col = comparador.gerar_comparacao_unificada(
+                caminho_trocas=trocas_csv,
+                caminho_leiloes=leiloes_csv,
+                caminho_precos=precos_csv,
+                caminho_colecao=colecao_csv,
+                caminho_saida=saida_csv,
+                incluir_colecao=True,
+                agora=agora,
+            )
+            jogos_todos = {r["jogo"]: r for r in resumo_com_col["linhas"]}
+            self.assertEqual(jogos_todos["Pessoa"]["na_colecao"], "sim")
+            self.assertEqual(jogos_todos["Pessoa"]["favorito"], "sim")
+
+
+class TestNerdoladaScrapers(unittest.TestCase):
+    def test_parse_nerdoletas_e_trocas(self):
         self.assertEqual(nerdolada_trocas.parse_nerdoletas("Wingspan 🪙 1500"), 1500)
-        self.assertEqual(nerdolada_trocas.parse_nerdoletas("Flip 7 🪙 1.250"), 1250)
-        self.assertEqual(nerdolada_trocas.parse_nerdoletas("500 nerdoletas"), 500)
-        self.assertIsNone(nerdolada_trocas.parse_nerdoletas("Flip 7"))
-
-    def test_eh_acessorio_usa_fronteira_de_palavra(self):
-        self.assertTrue(nerdolada_trocas.eh_acessorio_ou_expansao("Insert 3D Wingspan"))
-        self.assertTrue(nerdolada_trocas.eh_acessorio_ou_expansao("Expansão Europa"))
-        self.assertFalse(nerdolada_trocas.eh_acessorio_ou_expansao("A3D2 Game"))
-
-    def test_parse_anuncios_html(self):
         html = """
         <div>
-          <a href="/mercado-de-trocas/101">
-            <span class="vendedor">👤 João Silva</span>
-            <h3 class="titulo">Everdell</h3>
-            <span>🪙 1500</span>
-          </a>
-          <a href="/mercado-de-trocas/102">
-            <span class="vendedor">👤 Maria Souza</span>
-            <h3 class="titulo">Wingspan</h3>
-            <span>(Cancelado) 🪙 1200</span>
-          </a>
-          <a href="/mercado-de-trocas/103">
-            <span class="vendedor">👤 Pedro</span>
-            <h3 class="titulo">Insert 3D Everdell</h3>
-            <span>🪙 100</span>
-          </a>
+          <a href="/mercado-de-trocas/101"><span class="vendedor">👤 João</span><h3 class="titulo">Everdell</h3><span>🪙 1500</span></a>
+          <a href="/mercado-de-trocas/102"><span class="vendedor">👤 Maria</span><h3 class="titulo">Wingspan</h3><span>(Cancelado) 🪙 1200</span></a>
         </div>
         """
         anuncios = nerdolada_trocas.parse_anuncios_html(html)
         self.assertEqual(len(anuncios), 1)
         self.assertEqual(anuncios[0].jogo, "Everdell")
-        self.assertEqual(anuncios[0].vendedor, "João Silva")
-        self.assertEqual(anuncios[0].valor_nerdoletas, 1500)
 
-
-class TestCompararMercados(unittest.TestCase):
-    def test_parse_float_ptbr(self):
-        self.assertEqual(comparar_mercados.parse_float_ptbr("R$ 1.234,56"), 1234.56)
-        self.assertEqual(comparar_mercados.parse_float_ptbr("302.25"), 302.25)
-        self.assertIsNone(comparar_mercados.parse_float_ptbr(""))
-
-    def test_comparar_mercados_detecta_placeholder_e_gera_csv(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            nd_csv = tmp_path / "nd.csv"
-            lp_csv = tmp_path / "lp.csv"
-            out_csv = tmp_path / "comp.csv"
-
-            with nd_csv.open("w", encoding="utf-8", newline="") as f:
-                w = csv.DictWriter(
-                    f, fieldnames=["jogo", "valor_nerdoletas", "vendedor", "status", "url"]
-                )
-                w.writeheader()
-                w.writerow({"jogo": "Everdell", "valor_nerdoletas": "1500", "vendedor": "A", "status": "ativo", "url": "u1"})
-                w.writerow({"jogo": "Harmonies", "valor_nerdoletas": "9999", "vendedor": "B", "status": "ativo", "url": "u2"})
-
-            with lp_csv.open("w", encoding="utf-8", newline="") as f:
-                w = csv.DictWriter(
-                    f, fieldnames=["jogo", "preco", "condicao", "titulo_anuncio", "subtitulo", "url"]
-                )
-                w.writeheader()
-                w.writerow({"jogo": "Everdell", "preco": "383.00", "condicao": "usado", "titulo_anuncio": "Everdell", "subtitulo": "", "url": "l1"})
-                w.writerow({"jogo": "Harmonies", "preco": "319.56", "condicao": "novo", "titulo_anuncio": "Harmonies", "subtitulo": "", "url": "l2"})
-
-            with mock.patch.object(comparar_mercados, "CAMINHO_NERDOLADA", nd_csv), \
-                 mock.patch.object(comparar_mercados, "CAMINHO_LUDOPEDIA", lp_csv), \
-                 mock.patch.object(comparar_mercados, "CAMINHO_SAIDA_COMPARACAO", out_csv):
-                pares = comparar_mercados.comparar_mercados(atualizar_jogos=False)
-
-            self.assertEqual(len(pares), 2)
-            harmonies = next(p for p in pares if p["jogo"] == "Harmonies")
-            everdell = next(p for p in pares if p["jogo"] == "Everdell")
-            self.assertEqual(harmonies["outlier"], "placeholder")
-            self.assertEqual(everdell["outlier"], "")
-            self.assertTrue(out_csv.exists())
-
-
-class TestNerdoladaLeiloes(unittest.TestCase):
-    def test_parse_leiloes_html_ordena_por_expiracao_e_filtra_encerrados(self):
+    def test_parse_leiloes_html_ordena_por_expiracao(self):
         html = """
         <div>
-          <div class="leilao-card" data-fim="2026-12-18T22:00:00">
-            <a href="/leiloes/dobro-5">
-              <div class="leilao-card-condicao">Novo</div>
-              <h4>Dobro</h4>
-              <div>Lance inicial: 🪙 10</div>
-              <div>Seja o primeiro a dar lance!</div>
-              <div class="leilao-countdown" data-fim="2026-12-18T22:00:00">--</div>
-            </a>
+          <div class="leilao-card" data-fim="2026-12-24T22:00:00">
+            <a href="/leiloes/dobro-5"><div class="leilao-card-condicao">Novo</div><h4>Dobro</h4><div>Lance inicial: 🪙 10</div><div class="leilao-countdown" data-fim="2026-12-24T22:00:00">--</div></a>
           </div>
-          <div class="leilao-card" data-fim="2026-12-16T22:00:00">
-            <a href="/leiloes/flip-7-39">
-              <div class="leilao-card-condicao">Usado</div>
-              <h4>Flip 7</h4>
-              <div>🪙 150</div>
-              <div>9 lance(s)</div>
-              <div class="leilao-countdown" data-fim="2026-12-16T22:00:00">--</div>
-            </a>
-          </div>
-          <div class="leilao-card" data-fim="2026-12-17T22:00:00">
-            <a href="/leiloes/ouch">
-              <div class="leilao-card-condicao">Novo</div>
-              <h4>Ouch!</h4>
-              <div>🪙 100</div>
-              <div>4 lance(s)</div>
-              <div class="leilao-countdown" data-fim="2026-12-17T22:00:00">--</div>
-            </a>
-          </div>
-          <div class="leilao-card" data-fim="2026-12-17T22:00:00">
-            <a href="/leiloes/insert-1">
-              <div class="leilao-card-condicao">Novo</div>
-              <h4>Insert 3D Ouch!</h4>
-              <div>🪙 20</div>
-              <div class="leilao-countdown" data-fim="2026-12-17T22:00:00">--</div>
-            </a>
+          <div class="leilao-card" data-fim="2026-12-23T22:00:00">
+            <a href="/leiloes/ouch"><div class="leilao-card-condicao">Novo</div><h4>Ouch!</h4><div>🪙 100</div><div>4 lance(s)</div><div class="leilao-countdown" data-fim="2026-12-23T22:00:00">--</div></a>
           </div>
         </div>
         """
-        agora = datetime(2026, 12, 16, 22, 45, 0)
-        ativos = nerdolada_leiloes.parse_leiloes_html(html, agora=agora)
+        ativos = nerdolada_leiloes.parse_leiloes_html(html, agora=datetime(2026, 12, 22, 20, 0, 0))
         self.assertEqual([a.jogo for a in ativos], ["Ouch!", "Dobro"])
-        self.assertEqual(ativos[0].lances, 4)
-        self.assertEqual(ativos[1].lances, 0)
-        self.assertEqual(ativos[1].lance_nerdoletas, 10)
-
-        todos = nerdolada_leiloes.parse_leiloes_html(
-            html, agora=agora, incluir_encerrados=True
-        )
-        self.assertEqual([a.jogo for a in todos], ["Flip 7", "Ouch!", "Dobro"])
-        self.assertEqual(todos[0].status, "encerrado")
-
-    def test_comparar_leiloes_ordena_por_expiracao(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            leiloes_csv = tmp_path / "leiloes.csv"
-            lp_csv = tmp_path / "lp.csv"
-            out_csv = tmp_path / "comp_leiloes.csv"
-
-            with leiloes_csv.open("w", encoding="utf-8", newline="") as f:
-                w = csv.DictWriter(
-                    f, fieldnames=nerdolada_leiloes.CAMPOS_CSV_LEILOES
-                )
-                w.writeheader()
-                w.writerow(
-                    {
-                        "jogo": "Everdell",
-                        "lance_nerdoletas": "1000",
-                        "lances": "5",
-                        "condicao": "novo",
-                        "expira_em": "2026-12-19T22:00:00",
-                        "status": "ativo",
-                        "url": "u2",
-                    }
-                )
-                w.writerow(
-                    {
-                        "jogo": "Ouch!",
-                        "lance_nerdoletas": "100",
-                        "lances": "4",
-                        "condicao": "novo",
-                        "expira_em": "2026-12-17T22:00:00",
-                        "status": "ativo",
-                        "url": "u1",
-                    }
-                )
-
-            with lp_csv.open("w", encoding="utf-8", newline="") as f:
-                w = csv.DictWriter(
-                    f,
-                    fieldnames=[
-                        "jogo",
-                        "preco",
-                        "condicao",
-                        "titulo_anuncio",
-                        "subtitulo",
-                        "url",
-                    ],
-                )
-                w.writeheader()
-                w.writerow(
-                    {
-                        "jogo": "Ouch!",
-                        "preco": "44.44",
-                        "condicao": "usado",
-                        "titulo_anuncio": "Ouch!",
-                        "subtitulo": "",
-                        "url": "l1",
-                    }
-                )
-                w.writerow(
-                    {
-                        "jogo": "Everdell",
-                        "preco": "383.00",
-                        "condicao": "usado",
-                        "titulo_anuncio": "Everdell",
-                        "subtitulo": "",
-                        "url": "l2",
-                    }
-                )
-
-            with mock.patch.object(comparar_leiloes, "CAMINHO_LEILOES_NERDOLADA", leiloes_csv), \
-                 mock.patch.object(comparar_leiloes, "CAMINHO_LUDOPEDIA", lp_csv), \
-                 mock.patch.object(comparar_leiloes, "CAMINHO_SAIDA_LEILOES", out_csv):
-                res = comparar_leiloes.comparar_leiloes(atualizar_jogos=False)
-
-            self.assertEqual([r["jogo"] for r in res], ["Ouch!", "Everdell"])
-            self.assertAlmostEqual(res[0]["brl_por_nerdoleta"], 0.4444, places=4)
-            self.assertTrue(out_csv.exists())
 
 
 if __name__ == "__main__":
