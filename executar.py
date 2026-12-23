@@ -26,18 +26,28 @@ def executar_tudo(
     max_workers: int = MAX_WORKERS,
 ) -> dict:
     if not so_comparar:
+        nomes_desejos: list[str] = []
         if LUDOPEDIA_ACCESS_TOKEN:
-            _, chaves_tenho, chaves_favoritos = atualizar_colecao_ludopedia()
+            itens_col, chaves_tenho, chaves_favoritos = atualizar_colecao_ludopedia()
         else:
             print("[AVISO] LUDOPEDIA_ACCESS_TOKEN ausente; usando coleção em cache se existir.")
-            _, chaves_tenho, chaves_favoritos = carregar_colecao_csv()
+            itens_col, chaves_tenho, chaves_favoritos = carregar_colecao_csv()
 
         chaves_colecao = chaves_tenho | chaves_favoritos
+        nomes_desejos = [
+            i["nome"]
+            for i in itens_col
+            if i.get("desejo", "").lower() == "sim"
+        ]
 
         trocas = executar_coleta_trocas()
         leiloes = executar_coleta_leiloes(incluir_encerrados=incluir_encerrados)
 
-        nomes_para_monitorar = [a.jogo for a in trocas] + [l.jogo for l in leiloes]
+        nomes_para_monitorar = (
+            [a.jogo for a in trocas]
+            + [l.jogo for l in leiloes]
+            + nomes_desejos
+        )
         jogos_lista, adicionados = sincronizar_jogos_py(
             nomes_para_monitorar, chaves_colecao=chaves_colecao
         )

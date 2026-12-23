@@ -28,6 +28,7 @@ CAMPOS_SAIDA_UNIFICADA = [
     "origem",
     "jogo",
     "favorito",
+    "desejo",
     "na_colecao",
     "valor_nerdoletas",
     "lances",
@@ -330,7 +331,12 @@ def gerar_comparacao_unificada(
     filtra jogos da coleção ('Tenho' e 'Favoritos') e gera alertas de preço muito
     barato em Reais ou em Nerdoletas (trocas + leilões <= 24h).
     """
-    _, chaves_tenho, chaves_favoritos = carregar_colecao_csv(caminho_colecao)
+    itens_col, chaves_tenho, chaves_favoritos = carregar_colecao_csv(caminho_colecao)
+    chaves_desejos = {
+        normalizar_chave(i["nome"])
+        for i in itens_col
+        if i.get("desejo", "").lower() == "sim"
+    }
     chaves_colecao = chaves_tenho | chaves_favoritos
 
     precos_map = carregar_precos_lojas(caminho_precos)
@@ -392,6 +398,7 @@ def gerar_comparacao_unificada(
             continue
 
         favorito = chave in chaves_favoritos
+        desejo = chave in chaves_desejos
         p_info = precos_map.get(chave)
         menor_brl = p_info["menor_preco_brl"] if p_info else None
         val_nd = item["valor_nerdoletas"]
@@ -436,6 +443,7 @@ def gerar_comparacao_unificada(
                 "origem": item["origem"],
                 "jogo": item["jogo"],
                 "favorito": "sim" if favorito else "nao",
+                "desejo": "sim" if desejo else "nao",
                 "na_colecao": "sim" if na_colecao else "nao",
                 "valor_nerdoletas": int(val_nd) if float(val_nd).is_integer() else val_nd,
                 "lances": item["lances"],
@@ -489,15 +497,66 @@ def gerar_comparacao_unificada(
         writer.writeheader()
         writer.writerows(csv_rows)
 
+    # Oportunidades da Lista de Desejos (fora de Tenho/Favoritos):
+    # leilão na Nerdolada, troca disponível na Nerdolada ou preço bom em loja/Ludopedia.
+    oportunidades_desejos: list[dict] = []
+    for r in csv_rows:
+        if r.get("desejo") != "sim":
+            continue
+        oportunidades_desejos.append(
+            {
+                "tipo": r["origem"],
+                "jogo": r["jogo"],
+                "valor_nerdoletas": r["valor_nerdoletas"],
+                "horas_restantes": r["horas_restantes"],
+                "menor_preco_brl": r["menor_preco_brl"],
+                "loja_menor_preco": r["loja_menor_preco"],
+                "brl_por_nerdoleta": r["brl_por_nerdoleta"],
+                "nerdoletas_por_brl": r["nerdoletas_por_brl"],
+                "alerta_barato": r["alerta_barato"],
+                "motivo_alerta": r["motivo_alerta"],
+                "url_nerdolada": r["url_nerdolada"],
+                "url_menor_preco": r["url_menor_preco"],
+            }
+        )
+    for a in alertas_reais_lista:
+        chave_a = normalizar_chave(a["jogo"])
+        if chave_a in chaves_desejos:
+            oportunidades_desejos.append(
+                {
+                    "tipo": "preco_bom",
+                    "jogo": a["jogo"],
+                    "valor_nerdoletas": "",
+                    "horas_restantes": "",
+                    "menor_preco_brl": _fmt_float(a["preco"]),
+                    "loja_menor_preco": a["loja"],
+                    "brl_por_nerdoleta": "",
+                    "nerdoletas_por_brl": "",
+                    "alerta_barato": "REAIS",
+                    "motivo_alerta": " | ".join(a["motivos"]),
+                    "url_nerdolada": "",
+                    "url_menor_preco": a["url"],
+                }
+            )
+    oportunidades_desejos.sort(
+        key=lambda d: (
+            0 if d["tipo"] == "leilao" else (1 if d["tipo"] == "troca" else 2),
+            float(str(d["horas_restantes"] or "9999")),
+            normalizar_chave(d["jogo"]),
+        )
+    )
+
     return {
         "linhas": csv_rows,
         "filtrados_colecao": filtrados_colecao,
         "total_tenho": len(chaves_tenho),
         "total_favoritos": len(chaves_favoritos),
+        "total_desejos": len(chaves_desejos),
         "total_colecao": len(chaves_colecao),
         "mediana_brl_nl": mediana_brl_nl,
         "alertas_reais": alertas_reais_lista,
         "alertas_nerdoletas": [r for r in csv_rows if "NERDOLETAS" in r["alerta_barato"]],
+        "oportunidades_desejos": oportunidades_desejos,
         "caminho_saida": caminho_saida,
     }
 
@@ -506,13 +565,37 @@ def imprimir_resumo_unificado(resumo: dict) -> None:
     print("\n=== COLEÇÃO LUDOPEDIA (Tenho + Favoritos) ===")
     print(
         f"Tenho: {resumo['total_tenho']} | Favoritos: {resumo['total_favoritos']} | "
-        f"Total único na coleção: {resumo['total_colecao']} | "
+        f"Desejos: {resumo.get('total_desejos', 0)} | "
+        f"Total único na coleção (filtrada): {resumo['total_colecao']} | "
         f"Removidos dos resultados: {resumo['filtrados_colecao']}"
     )
     if resumo["mediana_brl_nl"]:
         print(
             f"Referência de mercado (trocas): 1 Nerdoleta ≈ R$ {resumo['mediana_brl_nl']:.4f}"
         )
+
+    oportunidades_desejos = resumo.get("oportunidades_desejos") or []
+    print(f"\n=== LISTA DE DESEJOS ({len(oportunidades_desejos)}) ===")
+    if oportunidades_desejos:
+        for d in oportunidades_desejos:
+            prazo = f" | expira em {d['horas_restantes']}h" if d["horas_restantes"] else ""
+            if d["tipo"] in ("leilao", "troca"):
+                preco_txt = (
+                    f" vs R$ {d['menor_preco_brl']} ({d['loja_menor_preco']})"
+                    if d["menor_preco_brl"]
+                    else ""
+                )
+                print(
+                    f"  - [{d['tipo'].upper()}] {d['jogo']}: {d['valor_nerdoletas']} NL"
+                    f"{preco_txt}{prazo}"
+                )
+            else:
+                print(
+                    f"  - [PREÇO BOM] {d['jogo']}: R$ {d['menor_preco_brl']} "
+                    f"({d['loja_menor_preco']}) -> {d['motivo_alerta']}"
+                )
+    else:
+        print("  Nenhum jogo da lista de desejos encontrado em leilão, troca ou promoção.")
 
     print("\n=== ALERTAS: JOGOS MUITO BARATOS EM REAIS (R$) ===")
     if resumo["alertas_reais"]:

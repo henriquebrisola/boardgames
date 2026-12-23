@@ -1,6 +1,9 @@
 name: Monitor Diário de Board Games
 
 on:
+  push:
+    branches:
+      - main
   schedule:
     # 12:00 UTC = 09:00 (America/Sao_Paulo, UTC-3)
     - cron: "0 12 * * *"

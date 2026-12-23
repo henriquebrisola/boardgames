@@ -147,19 +147,21 @@ class TestColecaoECache(unittest.TestCase):
                 side_effect=[
                     [{"id_jogo": 1, "nm_jogo": "Flip 7", "tp_jogo": "b", "fl_tem": 1, "link": "u1"}],
                     [{"id_jogo": 2, "nm_jogo": "Pessoa", "tp_jogo": "b", "fl_favorito": 1, "link": "u2"}],
+                    [{"id_jogo": 3, "nm_jogo": "Harmonies", "tp_jogo": "b", "fl_quer": 1, "link": "u3"}],
                 ],
             ):
                 itens, tenho, fav = colecao.atualizar_colecao_ludopedia(
                     caminho_csv=csv_path, access_token="fake-token"
                 )
-            self.assertEqual(len(itens), 2)
+            self.assertEqual(len(itens), 3)
             self.assertEqual(tenho, {"flip 7"})
             self.assertEqual(fav, {"pessoa"})
 
             itens2, tenho2, fav2 = colecao.carregar_colecao_csv(csv_path)
-            self.assertEqual(len(itens2), 2)
+            self.assertEqual(len(itens2), 3)
             self.assertEqual(tenho2, {"flip 7"})
             self.assertEqual(fav2, {"pessoa"})
+            self.assertEqual(colecao.carregar_chaves_desejos(csv_path), {"harmonies"})
 
     def test_salvar_csv_guarda_preco_anterior_e_preserva_erros(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -244,8 +246,10 @@ class TestComparadorUnificado(unittest.TestCase):
             with colecao_csv.open("w", encoding="utf-8", newline="") as f:
                 w = csv.DictWriter(f, fieldnames=colecao.CAMPOS_COLECAO_CSV)
                 w.writeheader()
-                w.writerow({"id_jogo": "1", "nome": "Flip 7", "tp_jogo": "b", "tenho": "sim", "favorito": "nao", "link": ""})
-                w.writerow({"id_jogo": "2", "nome": "Pessoa", "tp_jogo": "b", "tenho": "nao", "favorito": "sim", "link": ""})
+                w.writerow({"id_jogo": "1", "nome": "Flip 7", "tp_jogo": "b", "tenho": "sim", "favorito": "nao", "desejo": "sim", "link": ""})
+                w.writerow({"id_jogo": "2", "nome": "Pessoa", "tp_jogo": "b", "tenho": "nao", "favorito": "sim", "desejo": "nao", "link": ""})
+                w.writerow({"id_jogo": "3", "nome": "Trio", "tp_jogo": "b", "tenho": "nao", "favorito": "nao", "desejo": "sim", "link": ""})
+                w.writerow({"id_jogo": "4", "nome": "Ouch!", "tp_jogo": "b", "tenho": "nao", "favorito": "nao", "desejo": "sim", "link": ""})
 
             with trocas_csv.open("w", encoding="utf-8", newline="") as f:
                 w = csv.DictWriter(f, fieldnames=["jogo", "valor_nerdoletas", "vendedor", "status", "url"])
@@ -287,6 +291,12 @@ class TestComparadorUnificado(unittest.TestCase):
             self.assertEqual(jogos_saida["Ouch!"]["origem"], "leilao")
             self.assertEqual(jogos_saida["Ouch!"]["alerta_barato"], "REAIS+NERDOLETAS")
             self.assertEqual(jogos_saida["Everdell"]["alerta_barato"], "")
+            self.assertEqual(resumo["total_desejos"], 3)
+            desejos_tipos = [(d["tipo"], d["jogo"]) for d in resumo["oportunidades_desejos"]]
+            self.assertEqual(
+                desejos_tipos,
+                [("leilao", "Ouch!"), ("troca", "Trio"), ("preco_bom", "Ouch!")],
+            )
             self.assertTrue(saida_csv.exists())
 
             # Com incluir_colecao=True ambos voltam marcados na_colecao='sim'
@@ -384,6 +394,8 @@ class TestNotificadorEmail(unittest.TestCase):
             self.assertIn("Wingspan", txt)
             self.assertIn("Scout", corpo_html)
             self.assertIn("2,26 NL/R$", corpo_html)
+            self.assertIn("4,09 NL", corpo_html)
+            self.assertIn("Ref. (R$ 1)", corpo_html)
             self.assertLess(
                 corpo_html.index("Muito barato em Nerdoletas"),
                 corpo_html.index("Muito barato em Reais"),
@@ -412,6 +424,59 @@ class TestNotificadorEmail(unittest.TestCase):
     def test_pula_envio_quando_sem_alertas_e_somente_com_alertas(self):
         resumo = {"alertas_reais": [], "alertas_nerdoletas": [], "linhas": []}
         self.assertFalse(notificador.enviar_email_resumo(resumo, somente_com_alertas=True))
+
+    def test_email_exibe_secao_lista_de_desejos(self):
+        resumo = {
+            "total_colecao": 35,
+            "filtrados_colecao": 10,
+            "mediana_brl_nl": 0.25,
+            "alertas_reais": [],
+            "alertas_nerdoletas": [],
+            "oportunidades_desejos": [
+                {
+                    "tipo": "leilao",
+                    "jogo": "Harmonies",
+                    "valor_nerdoletas": 300,
+                    "horas_restantes": "10.5",
+                    "menor_preco_brl": "250.00",
+                    "loja_menor_preco": "Ludopedia",
+                    "brl_por_nerdoleta": "0.8333",
+                    "nerdoletas_por_brl": "1.2000",
+                    "alerta_barato": "NERDOLETAS",
+                    "motivo_alerta": "",
+                    "url_nerdolada": "https://www.nerdolada.com.br/leiloes/harmonies",
+                    "url_menor_preco": "https://ludopedia.com.br/jogo/harmonies",
+                },
+                {
+                    "tipo": "preco_bom",
+                    "jogo": "Kariba",
+                    "valor_nerdoletas": "",
+                    "horas_restantes": "",
+                    "menor_preco_brl": "59.90",
+                    "loja_menor_preco": "Ludopedia",
+                    "brl_por_nerdoleta": "",
+                    "nerdoletas_por_brl": "",
+                    "alerta_barato": "REAIS",
+                    "motivo_alerta": "-30% vs mediana 90d (R$ 85.00)",
+                    "url_nerdolada": "",
+                    "url_menor_preco": "https://ludopedia.com.br/jogo/kariba",
+                },
+            ],
+            "linhas": [],
+        }
+        assunto, txt, corpo_html = notificador.montar_conteudo_email(resumo)
+        self.assertIn("2 oportunidade(s) na Lista de Desejos", assunto)
+        self.assertIn("LISTA DE DESEJOS (2)", txt)
+        self.assertIn("Harmonies", txt)
+        self.assertIn("Kariba", txt)
+        self.assertIn("Lista de Desejos (2)", corpo_html)
+        self.assertIn("LEILÃO", corpo_html)
+        self.assertIn("PREÇO BOM", corpo_html)
+        self.assertIn("Expira em 10h30", corpo_html)
+        self.assertLess(
+            corpo_html.index("Lista de Desejos (2)"),
+            corpo_html.index("Muito barato em Nerdoletas"),
+        )
 
 
 class TestAtualizarTopJogos(unittest.TestCase):

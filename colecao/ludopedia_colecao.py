@@ -13,7 +13,7 @@ BASE_DIR: Path = Path(__file__).resolve().parent
 ROOT_DIR: Path = BASE_DIR.parent
 URL_API_COLECAO = "https://ludopedia.com.br/api/v1/colecao"
 CAMINHO_COLECAO_CSV: Path = BASE_DIR / "saida" / "colecao_ludopedia.csv"
-CAMPOS_COLECAO_CSV = ["id_jogo", "nome", "tp_jogo", "tenho", "favorito", "link"]
+CAMPOS_COLECAO_CSV = ["id_jogo", "nome", "tp_jogo", "tenho", "favorito", "desejo", "link"]
 
 HEADERS = {
     "User-Agent": (
@@ -55,7 +55,7 @@ def buscar_lista_colecao_api(
     access_token: Optional[str] = None,
     rows: int = 50,
 ) -> list[dict]:
-    """Busca todos os itens paginados de uma lista da coleção ('colecao' ou 'favoritos')."""
+    """Busca todos os itens paginados de uma lista da coleção ('colecao', 'favoritos' ou 'lista_desejos')."""
     _carregar_env_local(ROOT_DIR / ".env")
     token = (access_token or os.environ.get("LUDOPEDIA_ACCESS_TOKEN", "")).strip()
     if not token:
@@ -94,8 +94,9 @@ def atualizar_colecao_ludopedia(
     access_token: Optional[str] = None,
 ) -> tuple[list[dict], set[str], set[str]]:
     """
-    Consulta as abas Tenho ('colecao') e Favoritos ('favoritos') via API oficial
-    da Ludopedia, salva em CSV e retorna (itens, chaves_tenho, chaves_favoritos).
+    Consulta as abas Tenho ('colecao'), Favoritos ('favoritos') e Lista de Desejos
+    ('lista_desejos') via API oficial da Ludopedia, salva em CSV e retorna
+    (itens, chaves_tenho, chaves_favoritos).
     """
     with requests.Session() as session:
         lista_tenho = buscar_lista_colecao_api(
@@ -104,10 +105,18 @@ def atualizar_colecao_ludopedia(
         lista_favoritos = buscar_lista_colecao_api(
             session, "favoritos", access_token=access_token
         )
+        lista_desejos = buscar_lista_colecao_api(
+            session, "lista_desejos", access_token=access_token
+        )
 
     por_chave: dict[str, dict] = {}
 
-    def _mesclar(registros: list[dict], eh_tenho: bool, eh_favorito: bool) -> None:
+    def _mesclar(
+        registros: list[dict],
+        eh_tenho: bool = False,
+        eh_favorito: bool = False,
+        eh_desejo: bool = False,
+    ) -> None:
         for reg in registros:
             nome = _normalizar_texto(str(reg.get("nm_jogo") or ""))
             if not nome:
@@ -124,6 +133,7 @@ def atualizar_colecao_ludopedia(
                     "favorito": "sim"
                     if (eh_favorito or reg.get("fl_favorito") == 1)
                     else "nao",
+                    "desejo": "sim" if (eh_desejo or reg.get("fl_quer") == 1) else "nao",
                     "link": str(reg.get("link") or "").strip(),
                 }
             else:
@@ -131,9 +141,12 @@ def atualizar_colecao_ludopedia(
                     atual["tenho"] = "sim"
                 if eh_favorito or reg.get("fl_favorito") == 1:
                     atual["favorito"] = "sim"
+                if eh_desejo or reg.get("fl_quer") == 1:
+                    atual["desejo"] = "sim"
 
-    _mesclar(lista_tenho, eh_tenho=True, eh_favorito=False)
-    _mesclar(lista_favoritos, eh_tenho=False, eh_favorito=True)
+    _mesclar(lista_tenho, eh_tenho=True)
+    _mesclar(lista_favoritos, eh_favorito=True)
+    _mesclar(lista_desejos, eh_desejo=True)
 
     itens_ordenados = sorted(
         por_chave.values(),
@@ -155,8 +168,10 @@ def atualizar_colecao_ludopedia(
 
     tenho_nomes = [i["nome"] for i in itens_ordenados if i["tenho"] == "sim"]
     fav_nomes = [i["nome"] for i in itens_ordenados if i["favorito"] == "sim"]
+    desejo_nomes = [i["nome"] for i in itens_ordenados if i["desejo"] == "sim"]
     print(f"[COLEÇÃO] Tenho ({len(tenho_nomes)}): {', '.join(tenho_nomes)}")
     print(f"[COLEÇÃO] Favoritos ({len(fav_nomes)}): {', '.join(fav_nomes)}")
+    print(f"[COLEÇÃO] Lista de Desejos ({len(desejo_nomes)}): {', '.join(desejo_nomes)}")
     print(f"[COLEÇÃO] Salva em {caminho_csv}")
 
     return itens_ordenados, chaves_tenho, chaves_favoritos
@@ -177,7 +192,10 @@ def carregar_colecao_csv(
             nome = (row.get("nome") or "").strip()
             if not nome:
                 continue
-            item = {campo: (row.get(campo) or "").strip() for campo in CAMPOS_COLECAO_CSV}
+            item = {
+                campo: (row.get(campo) or ("nao" if campo == "desejo" else "")).strip()
+                for campo in CAMPOS_COLECAO_CSV
+            }
             itens.append(item)
             chave = _normalizar_chave(nome)
             if item["tenho"].lower() == "sim":
@@ -187,9 +205,19 @@ def carregar_colecao_csv(
     return itens, chaves_tenho, chaves_favoritos
 
 
+def carregar_chaves_desejos(caminho_csv: Path = CAMINHO_COLECAO_CSV) -> set[str]:
+    """Retorna as chaves normalizadas dos jogos marcados na Lista de Desejos."""
+    itens, _, _ = carregar_colecao_csv(caminho_csv)
+    return {
+        _normalizar_chave(i["nome"])
+        for i in itens
+        if i.get("desejo", "").lower() == "sim"
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Atualiza a coleção da Ludopedia (abas Tenho e Favoritos)."
+        description="Atualiza a coleção da Ludopedia (Tenho, Favoritos e Lista de Desejos)."
     )
     parser.parse_args()
     atualizar_colecao_ludopedia()

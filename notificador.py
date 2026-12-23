@@ -94,13 +94,24 @@ def montar_conteudo_email(resumo: dict) -> tuple[str, str, str]:
     """Gera (assunto, corpo_texto, corpo_html) em pt-BR, organizado em tabelas e cards."""
     alertas_reais = list(resumo.get("alertas_reais") or [])
     alertas_nl = list(resumo.get("alertas_nerdoletas") or [])
+    oportunidades_desejos = list(resumo.get("oportunidades_desejos") or [])
     linhas = resumo.get("linhas") or []
     total_alertas = len(alertas_reais) + len(alertas_nl)
     data_str = datetime.now().strftime("%d/%m/%Y")
     ref_nl = resumo.get("mediana_brl_nl")
 
-    if total_alertas > 0:
+    if total_alertas > 0 and oportunidades_desejos:
+        assunto = (
+            f"[BoardGames] {total_alertas} alerta(s) de preço barato "
+            f"· {len(oportunidades_desejos)} desejo(s) ({data_str})"
+        )
+    elif total_alertas > 0:
         assunto = f"[BoardGames] {total_alertas} alerta(s) de preço barato ({data_str})"
+    elif oportunidades_desejos:
+        assunto = (
+            f"[BoardGames] {len(oportunidades_desejos)} oportunidade(s) "
+            f"na Lista de Desejos ({data_str})"
+        )
     else:
         assunto = f"[BoardGames] Resumo diário — sem alertas ({data_str})"
 
@@ -126,7 +137,37 @@ def montar_conteudo_email(resumo: dict) -> tuple[str, str, str]:
         f"({resumo.get('filtrados_colecao', 0)} anúncios removidos)",
     ]
     if ref_nl:
-        partes_txt.append(f"Referência de mercado: 1 Nerdoleta ≈ {_fmt_brl(ref_nl, 2)}")
+        ref_nl_por_brl = 1.0 / ref_nl
+        partes_txt.append(
+            f"Referência de mercado: 1 NL ≈ {_fmt_brl(ref_nl, 2)} · "
+            f"R$ 1,00 ≈ {_fmt_num_ptbr(ref_nl_por_brl, 2)} NL"
+        )
+
+    partes_txt.append(f"\n=== LISTA DE DESEJOS ({len(oportunidades_desejos)}) ===")
+    if oportunidades_desejos:
+        for d in oportunidades_desejos:
+            tipo = (d.get("tipo") or "").lower()
+            prazo = f" | expira em {_fmt_horas(d['horas_restantes'])}" if d.get("horas_restantes") else ""
+            if tipo in ("leilao", "troca"):
+                preco_txt = (
+                    f" vs {_fmt_brl(d['menor_preco_brl'])} ({d['loja_menor_preco']})"
+                    if d.get("menor_preco_brl")
+                    else ""
+                )
+                taxa_par = _fmt_taxa_par(d)
+                taxa_info = f" | {taxa_par}" if taxa_par else ""
+                partes_txt.append(
+                    f"- [{tipo.upper()}] {d['jogo']}: {d['valor_nerdoletas']} NL"
+                    f"{preco_txt}{prazo}{taxa_info} | {d.get('url_nerdolada', '')}"
+                )
+            else:
+                motivo_fmt = _fmt_brl_em_texto(d.get("motivo_alerta") or "")
+                partes_txt.append(
+                    f"- [PREÇO BOM] {d['jogo']}: {_fmt_brl(d['menor_preco_brl'])} "
+                    f"({d['loja_menor_preco']}) | {motivo_fmt} | {d.get('url_menor_preco', '')}"
+                )
+    else:
+        partes_txt.append("Nenhum jogo da lista de desejos em leilão, troca ou preço bom hoje.")
 
     partes_txt.append(
         f"\n=== MUITO BARATO EM NERDOLETAS — Trocas + Leilões <= 24h ({len(alertas_nl_ord)}) ==="
@@ -168,7 +209,8 @@ def montar_conteudo_email(resumo: dict) -> tuple[str, str, str]:
         "border-bottom:1px solid #e2e8f0;color:#1e293b;"
     )
 
-    kpi_ref = _fmt_brl(ref_nl, 2) if ref_nl else "—"
+    kpi_ref_brl_nl = _fmt_brl(ref_nl, 2) if ref_nl else "—"
+    kpi_ref_nl_brl = f"{_fmt_num_ptbr(1.0 / ref_nl, 2)} NL" if ref_nl else "—"
 
     html_parts: list[str] = [
         "<!DOCTYPE html><html lang='pt-BR'><body style='margin:0;padding:16px;"
@@ -187,21 +229,128 @@ def montar_conteudo_email(resumo: dict) -> tuple[str, str, str]:
         "<tr><td style='padding:16px 24px 8px;'>",
         "<table role='presentation' width='100%' cellpadding='0' cellspacing='8' style='margin:0 -8px;'>",
         "<tr>",
-        "<td width='33%' style='padding:12px 14px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;'>"
-        "<div style='font-size:11px;color:#1e40af;text-transform:uppercase;font-weight:700;'>Alertas em Nerdoletas</div>"
-        f"<div style='font-size:22px;font-weight:700;color:#1e3a8a;margin-top:2px;'>{len(alertas_nl_ord)}</div>"
+        "<td width='25%' style='padding:12px 12px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;'>"
+        "<div style='font-size:11px;color:#1e40af;text-transform:uppercase;font-weight:700;'>Alertas em NL</div>"
+        f"<div style='font-size:21px;font-weight:700;color:#1e3a8a;margin-top:2px;'>{len(alertas_nl_ord)}</div>"
         "</td>",
-        "<td width='33%' style='padding:12px 14px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;'>"
+        "<td width='25%' style='padding:12px 12px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;'>"
         "<div style='font-size:11px;color:#166534;text-transform:uppercase;font-weight:700;'>Alertas em R$</div>"
-        f"<div style='font-size:22px;font-weight:700;color:#14532d;margin-top:2px;'>{len(alertas_reais_ord)}</div>"
+        f"<div style='font-size:21px;font-weight:700;color:#14532d;margin-top:2px;'>{len(alertas_reais_ord)}</div>"
         "</td>",
-        "<td width='34%' style='padding:12px 14px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;'>"
-        "<div style='font-size:11px;color:#475569;text-transform:uppercase;font-weight:700;'>Referência (1 NL)</div>"
-        f"<div style='font-size:22px;font-weight:700;color:#0f172a;margin-top:2px;'>{_esc(kpi_ref)}</div>"
+        "<td width='25%' style='padding:12px 12px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;'>"
+        "<div style='font-size:11px;color:#475569;text-transform:uppercase;font-weight:700;'>Ref. (1 NL)</div>"
+        f"<div style='font-size:21px;font-weight:700;color:#0f172a;margin-top:2px;'>{_esc(kpi_ref_brl_nl)}</div>"
+        "</td>",
+        "<td width='25%' style='padding:12px 12px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;'>"
+        "<div style='font-size:11px;color:#475569;text-transform:uppercase;font-weight:700;'>Ref. (R$ 1)</div>"
+        f"<div style='font-size:21px;font-weight:700;color:#0f172a;margin-top:2px;'>{_esc(kpi_ref_nl_brl)}</div>"
         "</td>",
         "</tr></table>",
         "</td></tr>",
     ]
+
+    # Seção 0: Lista de Desejos
+    html_parts.append("<tr><td style='padding:16px 24px 8px;'>")
+    html_parts.append(
+        f"<h3 style='margin:0 0 10px;font-size:16px;color:#0f172a;'>"
+        f"Lista de Desejos ({len(oportunidades_desejos)}) "
+        "<span style='font-size:12px;font-weight:400;color:#64748b;'>"
+        "Leilões, trocas e preços bons</span></h3>"
+    )
+    if oportunidades_desejos:
+        html_parts.append(
+            "<table role='presentation' width='100%' cellpadding='0' cellspacing='0' "
+            "style='border-collapse:collapse;border:1px solid #e2e8f0;border-radius:8px;overflow:hidden;'>"
+            "<thead><tr>"
+            f"<th style='{th_style}'>Tipo</th>"
+            f"<th style='{th_style}'>Jogo</th>"
+            f"<th style='{th_style}'>Valor / Preço</th>"
+            f"<th style='{th_style}'>Detalhes</th>"
+            "</tr></thead><tbody>"
+        )
+        for idx, d in enumerate(oportunidades_desejos):
+            row_bg = "#ffffff" if idx % 2 == 0 else "#f8fafc"
+            tipo = (d.get("tipo") or "").lower()
+            if tipo == "leilao":
+                tipo_html = _badge("LEILÃO", "#ffedd5", "#9a3412")
+                if d.get("horas_restantes"):
+                    tipo_html += (
+                        f"<div style='font-size:11px;color:#b45309;font-weight:700;margin-top:3px;'>"
+                        f"Expira em {_esc(_fmt_horas(d['horas_restantes']))}</div>"
+                    )
+            elif tipo == "troca":
+                tipo_html = _badge("TROCA", "#dbeafe", "#1e40af")
+            else:
+                tipo_html = _badge("PREÇO BOM", "#dcfce7", "#166534")
+
+            url_principal = (
+                (d.get("url_nerdolada") or d.get("url_menor_preco") or "")
+                if tipo in ("leilao", "troca")
+                else (d.get("url_menor_preco") or "")
+            )
+            nome_html = (
+                f"<a href='{_esc(url_principal)}' style='color:#0f172a;text-decoration:none;font-weight:700;'>"
+                f"{_esc(d['jogo'])} &rsaquo;</a>"
+                if url_principal
+                else f"<strong>{_esc(d['jogo'])}</strong>"
+            )
+
+            if tipo in ("leilao", "troca"):
+                url_loja = d.get("url_menor_preco") or ""
+                if url_loja and d.get("loja_menor_preco"):
+                    sub_html = (
+                        f"<div style='font-size:11px;margin-top:2px;'>"
+                        f"<a href='{_esc(url_loja)}' style='color:#475569;'>"
+                        f"Ver na {_esc(d['loja_menor_preco'])}</a></div>"
+                    )
+                elif d.get("loja_menor_preco"):
+                    sub_html = (
+                        f"<div style='font-size:11px;color:#64748b;'>"
+                        f"{_esc(d['loja_menor_preco'])}</div>"
+                    )
+                else:
+                    sub_html = ""
+                preco_cmp = (
+                    f"<div style='font-size:12px;color:#475569;'>vs {_esc(_fmt_brl(d['menor_preco_brl']))}</div>"
+                    if d.get("menor_preco_brl")
+                    else "<div style='font-size:12px;color:#94a3b8;'>sem preço em loja</div>"
+                )
+                valor_html = f"<div><strong>{_esc(d['valor_nerdoletas'])} NL</strong></div>{preco_cmp}"
+                taxa_txt = _fmt_taxa_par(d)
+                alerta_badge = (
+                    _badge("BARATO!", "#dcfce7", "#166534") + "<br>"
+                    if d.get("alerta_barato")
+                    else ""
+                )
+                detalhes_html = (
+                    f"{alerta_badge}<span style='font-size:12px;color:#334155;'>"
+                    f"{_esc(taxa_txt or '—')}</span>"
+                )
+            else:
+                sub_html = ""
+                valor_html = (
+                    f"<div style='font-weight:700;color:#15803d;font-size:14px;'>"
+                    f"{_esc(_fmt_brl(d['menor_preco_brl']))}</div>"
+                    f"<div style='font-size:11px;color:#64748b;'>{_esc(d.get('loja_menor_preco', ''))}</div>"
+                )
+                motivo_fmt = _fmt_brl_em_texto(d.get("motivo_alerta") or "").replace(" | ", "<br>")
+                detalhes_html = f"<span style='font-size:12px;color:#475569;'>{_esc(motivo_fmt).replace('&lt;br&gt;', '<br>')}</span>"
+
+            html_parts.append(
+                f"<tr style='background:{row_bg};'>"
+                f"<td style='{td_style}white-space:nowrap;'>{tipo_html}</td>"
+                f"<td style='{td_style}'>{nome_html}{sub_html}</td>"
+                f"<td style='{td_style}white-space:nowrap;'>{valor_html}</td>"
+                f"<td style='{td_style}line-height:1.4;'>{detalhes_html}</td>"
+                "</tr>"
+            )
+        html_parts.append("</tbody></table>")
+    else:
+        html_parts.append(
+            "<p style='margin:0;font-size:13px;color:#64748b;'>"
+            "Nenhum jogo da lista de desejos encontrado em leilão, troca ou preço bom hoje.</p>"
+        )
+    html_parts.append("</td></tr>")
 
     # Seção 1: Nerdoletas
     html_parts.append("<tr><td style='padding:16px 24px 8px;'>")
@@ -345,7 +494,8 @@ def enviar_email_resumo(
     """
     alertas_reais = resumo.get("alertas_reais") or []
     alertas_nl = resumo.get("alertas_nerdoletas") or []
-    if somente_com_alertas and not (alertas_reais or alertas_nl):
+    oportunidades_desejos = resumo.get("oportunidades_desejos") or []
+    if somente_com_alertas and not (alertas_reais or alertas_nl or oportunidades_desejos):
         print("[EMAIL] Nenhum alerta detectado e --somente-com-alertas ativo (envio pulado).")
         return False
 
