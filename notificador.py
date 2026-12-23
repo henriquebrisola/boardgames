@@ -1,5 +1,6 @@
 import html
 import os
+import re
 import smtplib
 from datetime import datetime
 from email.message import EmailMessage
@@ -7,112 +8,305 @@ from pathlib import Path
 from typing import Optional
 
 
+def _esc(valor: object) -> str:
+    return html.escape(str(valor or ""))
+
+
+def _fmt_brl(valor: object, casas: int = 2) -> str:
+    try:
+        num = float(str(valor).replace("R$", "").replace(",", ".").strip())
+    except (TypeError, ValueError):
+        return str(valor or "")
+    formatado = f"{num:,.{casas}f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    return f"R$ {formatado}"
+
+
+def _fmt_brl_em_texto(texto: str) -> str:
+    """Converte ocorrências 'R$ 12.34' para o padrão brasileiro 'R$ 12,34'."""
+    return re.sub(
+        r"R\$\s*(\d+)\.(\d{2,4})",
+        lambda m: f"R$ {m.group(1)},{m.group(2)}",
+        texto or "",
+    )
+
+
+def _fmt_horas(horas_raw: object) -> str:
+    texto = str(horas_raw or "").strip()
+    if not texto:
+        return ""
+    try:
+        total_min = max(0, int(round(float(texto.replace(",", ".")) * 60)))
+        h, m = divmod(total_min, 60)
+        return f"{h}h{m:02d}" if m else f"{h}h"
+    except ValueError:
+        return f"{texto}h"
+
+
+def _extrair_motivo_nl(motivo_alerta: str) -> str:
+    """Mantém apenas a parte referente a Nerdoletas para não poluir a tabela de NL."""
+    partes = [p.strip() for p in (motivo_alerta or "").split("|") if p.strip()]
+    partes_nl = [p for p in partes if "/NL" in p or "NL" in p]
+    escolhido = " · ".join(partes_nl) if partes_nl else " · ".join(partes)
+    return _fmt_brl_em_texto(escolhido)
+
+
+def _extrair_maior_desconto_pct(motivos: list[str]) -> int:
+    valores = [int(m) for texto in motivos for m in re.findall(r"-(\d+)%", texto)]
+    return max(valores) if valores else 0
+
+
+def _badge(texto: str, bg: str, fg: str) -> str:
+    return (
+        f"<span style='display:inline-block;padding:2px 8px;border-radius:10px;"
+        f"font-size:11px;font-weight:700;background:{bg};color:{fg};white-space:nowrap;'>"
+        f"{_esc(texto)}</span>"
+    )
+
+
 def montar_conteudo_email(resumo: dict) -> tuple[str, str, str]:
-    """Gera (assunto, corpo_texto, corpo_html) a partir do resumo de comparador.py."""
-    alertas_reais = resumo.get("alertas_reais") or []
-    alertas_nl = resumo.get("alertas_nerdoletas") or []
+    """Gera (assunto, corpo_texto, corpo_html) em pt-BR, organizado em tabelas e cards."""
+    alertas_reais = list(resumo.get("alertas_reais") or [])
+    alertas_nl = list(resumo.get("alertas_nerdoletas") or [])
     linhas = resumo.get("linhas") or []
     total_alertas = len(alertas_reais) + len(alertas_nl)
     data_str = datetime.now().strftime("%d/%m/%Y")
+    ref_nl = resumo.get("mediana_brl_nl")
 
     if total_alertas > 0:
-        assunto = (
-            f"[BoardGames] {total_alertas} alerta(s) de preço barato ({data_str})"
-        )
+        assunto = f"[BoardGames] {total_alertas} alerta(s) de preço barato ({data_str})"
     else:
         assunto = f"[BoardGames] Resumo diário — sem alertas ({data_str})"
 
+    # Ordena alertas em R$ do maior desconto para o menor (facilita leitura)
+    alertas_reais_ord = sorted(
+        alertas_reais,
+        key=lambda a: -_extrair_maior_desconto_pct(a.get("motivos") or []),
+    )
+
+    # Ordena alertas em NL: leilões expirando logo primeiro, depois trocas
+    alertas_nl_ord = sorted(
+        alertas_nl,
+        key=lambda r: (
+            0 if r.get("origem") == "leilao" else 1,
+            float(str(r.get("horas_restantes") or "9999").replace(",", ".")),
+        ),
+    )
+
+    # --- Versão texto puro ---
     partes_txt: list[str] = [
         f"Monitoramento Diário de Board Games ({data_str})",
         f"Coleção filtrada (Tenho + Favoritos): {resumo.get('total_colecao', 0)} jogos "
         f"({resumo.get('filtrados_colecao', 0)} anúncios removidos)",
     ]
-    if resumo.get("mediana_brl_nl"):
-        partes_txt.append(
-            f"Referência de mercado (trocas): 1 Nerdoleta ≈ R$ {resumo['mediana_brl_nl']:.4f}"
-        )
+    if ref_nl:
+        partes_txt.append(f"Referência de mercado: 1 Nerdoleta ≈ {_fmt_brl(ref_nl, 2)}")
 
-    partes_txt.append("\n=== ALERTAS: MUITO BARATO EM REAIS (R$) ===")
-    if alertas_reais:
-        for a in alertas_reais:
+    partes_txt.append(f"\n=== MUITO BARATO EM REAIS ({len(alertas_reais_ord)}) ===")
+    if alertas_reais_ord:
+        for a in alertas_reais_ord:
+            motivos_fmt = " | ".join(_fmt_brl_em_texto(m) for m in (a.get("motivos") or []))
             partes_txt.append(
-                f"- {a['jogo']}: R$ {a['preco']:.2f} ({a['loja']}) -> {' | '.join(a['motivos'])} | {a['url']}"
+                f"- {a['jogo']}: {_fmt_brl(a['preco'])} ({a['loja']}) | {motivos_fmt} | {a['url']}"
             )
     else:
         partes_txt.append("Nenhum jogo muito barato em R$ hoje.")
 
-    partes_txt.append("\n=== ALERTAS: MUITO BARATO EM NERDOLETAS (Trocas + Leilões <= 24h) ===")
-    if alertas_nl:
-        for r in alertas_nl:
-            prazo = f" | expira em {r['horas_restantes']}h" if r.get("horas_restantes") else ""
+    partes_txt.append(
+        f"\n=== MUITO BARATO EM NERDOLETAS — Trocas + Leilões <= 24h ({len(alertas_nl_ord)}) ==="
+    )
+    if alertas_nl_ord:
+        for r in alertas_nl_ord:
+            prazo = f" | expira em {_fmt_horas(r['horas_restantes'])}" if r.get("horas_restantes") else ""
             partes_txt.append(
                 f"- [{r['origem'].upper()}] {r['jogo']}: {r['valor_nerdoletas']} NL vs "
-                f"R$ {r['menor_preco_brl']} ({r['loja_menor_preco']}){prazo} -> "
-                f"{r['motivo_alerta']} | {r['url_nerdolada']}"
+                f"{_fmt_brl(r['menor_preco_brl'])} ({r['loja_menor_preco']}){prazo} | "
+                f"{_extrair_motivo_nl(r.get('motivo_alerta', ''))} | {r['url_nerdolada']}"
             )
     else:
         partes_txt.append("Nenhuma pechincha em Nerdoletas hoje.")
 
-    partes_txt.append(f"\n=== TOP 15 VISÃO UNIFICADA ({len(linhas)} itens no CSV anexo) ===")
-    for r in linhas[:15]:
-        prazo = f" | {r['horas_restantes']}h" if r.get("horas_restantes") else ""
-        preco_txt = (
-            f"R$ {r['menor_preco_brl']} [{r['loja_menor_preco']}] | R$ {r['brl_por_nerdoleta']}/NL"
-            if r.get("menor_preco_brl")
-            else "sem preço em loja"
-        )
-        partes_txt.append(f"- [{r['origem'].upper()}] {r['jogo']}: {r['valor_nerdoletas']} NL{prazo} | {preco_txt}")
-
+    partes_txt.append(f"\n=== CSV ANEXO: comparacao_unificada.csv ({len(linhas)} itens) ===")
     corpo_txt = "\n".join(partes_txt)
 
-    # HTML simples e legível para clientes de e-mail (Gmail)
-    def _esc(v: object) -> str:
-        return html.escape(str(v or ""))
-
-    blocos_html: list[str] = [
-        "<html><body style='font-family:Arial,sans-serif;color:#222;line-height:1.45;'>",
-        f"<h2>Monitoramento Diário de Board Games ({_esc(data_str)})</h2>",
-        f"<p><strong>Coleção filtrada (Tenho + Favoritos):</strong> {_esc(resumo.get('total_colecao', 0))} jogos "
-        f"({_esc(resumo.get('filtrados_colecao', 0))} anúncios removidos)</p>",
-    ]
-    if resumo.get("mediana_brl_nl"):
-        blocos_html.append(
-            f"<p><strong>Referência de mercado:</strong> 1 Nerdoleta ≈ R$ {resumo['mediana_brl_nl']:.4f}</p>"
-        )
-
-    blocos_html.append("<h3>Alertas: Muito Barato em Reais (R$)</h3>")
-    if alertas_reais:
-        blocos_html.append("<ul>")
-        for a in alertas_reais:
-            blocos_html.append(
-                f"<li><strong>{_esc(a['jogo'])}</strong>: R$ {a['preco']:.2f} "
-                f"({_esc(a['loja'])}) — {_esc(' | '.join(a['motivos']))} "
-                f"[<a href='{_esc(a['url'])}'>link</a>]</li>"
-            )
-        blocos_html.append("</ul>")
-    else:
-        blocos_html.append("<p>Nenhum jogo muito barato em R$ hoje.</p>")
-
-    blocos_html.append("<h3>Alertas: Muito Barato em Nerdoletas (Trocas + Leilões &le; 24h)</h3>")
-    if alertas_nl:
-        blocos_html.append("<ul>")
-        for r in alertas_nl:
-            prazo = f" | expira em {_esc(r['horas_restantes'])}h" if r.get("horas_restantes") else ""
-            blocos_html.append(
-                f"<li><strong>[{_esc(r['origem'].upper())}] {_esc(r['jogo'])}</strong>: "
-                f"{_esc(r['valor_nerdoletas'])} NL vs R$ {_esc(r['menor_preco_brl'])} "
-                f"({_esc(r['loja_menor_preco'])}){prazo} — {_esc(r['motivo_alerta'])} "
-                f"[<a href='{_esc(r['url_nerdolada'])}'>Nerdolada</a>]</li>"
-            )
-        blocos_html.append("</ul>")
-    else:
-        blocos_html.append("<p>Nenhuma pechincha em Nerdoletas hoje.</p>")
-
-    blocos_html.append(
-        "<p style='color:#666;font-size:12px;'>O arquivo completo <code>comparacao_unificada.csv</code> segue em anexo.</p>"
-        "</body></html>"
+    # --- Versão HTML (tabelas e badges compatíveis com Gmail claro/escuro) ---
+    th_style = (
+        "padding:10px 12px;text-align:left;font-size:12px;text-transform:uppercase;"
+        "letter-spacing:0.4px;color:#475569;border-bottom:2px solid #cbd5e1;"
+        "background:#f1f5f9;"
     )
-    return assunto, corpo_txt, "\n".join(blocos_html)
+    td_style = (
+        "padding:10px 12px;font-size:13px;vertical-align:top;"
+        "border-bottom:1px solid #e2e8f0;color:#1e293b;"
+    )
+
+    kpi_ref = _fmt_brl(ref_nl, 2) if ref_nl else "—"
+
+    html_parts: list[str] = [
+        "<!DOCTYPE html><html lang='pt-BR'><body style='margin:0;padding:16px;"
+        "font-family:Arial,Helvetica,sans-serif;background:#f8fafc;color:#1e293b;'>",
+        "<table role='presentation' width='100%' cellpadding='0' cellspacing='0' "
+        "style='max-width:740px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;"
+        "border-radius:10px;overflow:hidden;'>",
+        # Cabeçalho
+        "<tr><td style='padding:20px 24px;background:#0f172a;color:#f8fafc;'>",
+        f"<div style='font-size:20px;font-weight:700;margin-bottom:4px;'>Board Games — Resumo Diário</div>",
+        f"<div style='font-size:13px;color:#cbd5e1;'>{_esc(data_str)} &bull; "
+        f"Coleção filtrada: {_esc(resumo.get('total_colecao', 0))} jogos "
+        f"({_esc(resumo.get('filtrados_colecao', 0))} anúncios ignorados)</div>",
+        "</td></tr>",
+        # Cards de resumo (KPIs)
+        "<tr><td style='padding:16px 24px 8px;'>",
+        "<table role='presentation' width='100%' cellpadding='0' cellspacing='8' style='margin:0 -8px;'>",
+        "<tr>",
+        "<td width='33%' style='padding:12px 14px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;'>"
+        "<div style='font-size:11px;color:#166534;text-transform:uppercase;font-weight:700;'>Alertas em R$</div>"
+        f"<div style='font-size:22px;font-weight:700;color:#14532d;margin-top:2px;'>{len(alertas_reais_ord)}</div>"
+        "</td>",
+        "<td width='33%' style='padding:12px 14px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;'>"
+        "<div style='font-size:11px;color:#1e40af;text-transform:uppercase;font-weight:700;'>Alertas em Nerdoletas</div>"
+        f"<div style='font-size:22px;font-weight:700;color:#1e3a8a;margin-top:2px;'>{len(alertas_nl_ord)}</div>"
+        "</td>",
+        "<td width='34%' style='padding:12px 14px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;'>"
+        "<div style='font-size:11px;color:#475569;text-transform:uppercase;font-weight:700;'>Referência (1 NL)</div>"
+        f"<div style='font-size:22px;font-weight:700;color:#0f172a;margin-top:2px;'>{_esc(kpi_ref)}</div>"
+        "</td>",
+        "</tr></table>",
+        "</td></tr>",
+    ]
+
+    # Seção 1: Reais
+    html_parts.append("<tr><td style='padding:16px 24px 8px;'>")
+    html_parts.append(
+        f"<h3 style='margin:0 0 10px;font-size:16px;color:#0f172a;'>"
+        f"Muito barato em Reais ({len(alertas_reais_ord)})</h3>"
+    )
+    if alertas_reais_ord:
+        html_parts.append(
+            "<table role='presentation' width='100%' cellpadding='0' cellspacing='0' "
+            "style='border-collapse:collapse;border:1px solid #e2e8f0;border-radius:8px;overflow:hidden;'>"
+            "<thead><tr>"
+            f"<th style='{th_style}'>Jogo</th>"
+            f"<th style='{th_style}'>Menor preço</th>"
+            f"<th style='{th_style}'>Por que vale a pena</th>"
+            "</tr></thead><tbody>"
+        )
+        for idx, a in enumerate(alertas_reais_ord):
+            row_bg = "#ffffff" if idx % 2 == 0 else "#f8fafc"
+            motivos = a.get("motivos") or []
+            maior_desc = _extrair_maior_desconto_pct(motivos)
+            desc_badge = _badge(f"-{maior_desc}%", "#dcfce7", "#166534") + " " if maior_desc else ""
+            motivos_html = "<br>".join(
+                f"<span style='color:#475569;'>{_esc(_fmt_brl_em_texto(m))}</span>"
+                for m in motivos
+            )
+            url = a.get("url") or ""
+            nome_html = (
+                f"<a href='{_esc(url)}' style='color:#0f172a;text-decoration:none;font-weight:700;'>"
+                f"{_esc(a['jogo'])} &rsaquo;</a>"
+                if url
+                else f"<strong>{_esc(a['jogo'])}</strong>"
+            )
+            html_parts.append(
+                f"<tr style='background:{row_bg};'>"
+                f"<td style='{td_style}'>{nome_html}</td>"
+                f"<td style='{td_style}white-space:nowrap;'>"
+                f"<div style='font-weight:700;color:#15803d;font-size:14px;'>{_esc(_fmt_brl(a['preco']))}</div>"
+                f"<div style='font-size:11px;color:#64748b;'>{_esc(a['loja'])}</div>"
+                f"</td>"
+                f"<td style='{td_style}line-height:1.4;'>{desc_badge}{motivos_html}</td>"
+                "</tr>"
+            )
+        html_parts.append("</tbody></table>")
+    else:
+        html_parts.append(
+            "<p style='margin:0;font-size:13px;color:#64748b;'>Nenhum jogo muito barato em R$ hoje.</p>"
+        )
+    html_parts.append("</td></tr>")
+
+    # Seção 2: Nerdoletas
+    html_parts.append("<tr><td style='padding:16px 24px 8px;'>")
+    html_parts.append(
+        f"<h3 style='margin:0 0 10px;font-size:16px;color:#0f172a;'>"
+        f"Muito barato em Nerdoletas ({len(alertas_nl_ord)}) "
+        "<span style='font-size:12px;font-weight:400;color:#64748b;'>Trocas + leilões &le; 24h</span></h3>"
+    )
+    if alertas_nl_ord:
+        html_parts.append(
+            "<table role='presentation' width='100%' cellpadding='0' cellspacing='0' "
+            "style='border-collapse:collapse;border:1px solid #e2e8f0;border-radius:8px;overflow:hidden;'>"
+            "<thead><tr>"
+            f"<th style='{th_style}'>Tipo</th>"
+            f"<th style='{th_style}'>Jogo</th>"
+            f"<th style='{th_style}'>Nerdolada vs Loja</th>"
+            f"<th style='{th_style}'>Vantagem</th>"
+            "</tr></thead><tbody>"
+        )
+        for idx, r in enumerate(alertas_nl_ord):
+            row_bg = "#ffffff" if idx % 2 == 0 else "#f8fafc"
+            origem = (r.get("origem") or "").lower()
+            if origem == "leilao":
+                tipo_html = _badge("LEILÃO", "#ffedd5", "#9a3412")
+                if r.get("horas_restantes"):
+                    tipo_html += (
+                        f"<div style='font-size:11px;color:#b45309;font-weight:700;margin-top:3px;'>"
+                        f"Expira em {_esc(_fmt_horas(r['horas_restantes']))}</div>"
+                    )
+            else:
+                tipo_html = _badge("TROCA", "#dbeafe", "#1e40af")
+
+            url_nd = r.get("url_nerdolada") or ""
+            nome_html = (
+                f"<a href='{_esc(url_nd)}' style='color:#0f172a;text-decoration:none;font-weight:700;'>"
+                f"{_esc(r['jogo'])} &rsaquo;</a>"
+                if url_nd
+                else f"<strong>{_esc(r['jogo'])}</strong>"
+            )
+            url_loja = r.get("url_menor_preco") or ""
+            loja_link = (
+                f"<div style='font-size:11px;margin-top:2px;'>"
+                f"<a href='{_esc(url_loja)}' style='color:#475569;'>Ver na {_esc(r['loja_menor_preco'])}</a></div>"
+                if url_loja
+                else f"<div style='font-size:11px;color:#64748b;'>{_esc(r['loja_menor_preco'])}</div>"
+            )
+
+            vantagem = _extrair_motivo_nl(r.get("motivo_alerta") or "")
+            m_pct = re.search(r"\+(\d+)%", vantagem)
+            vantagem_badge = _badge(f"+{m_pct.group(1)}%", "#dcfce7", "#166534") + "<br>" if m_pct else ""
+            taxa_txt = (
+                f"{_fmt_brl(r['brl_por_nerdoleta'])}/NL"
+                if r.get("brl_por_nerdoleta")
+                else vantagem
+            )
+
+            html_parts.append(
+                f"<tr style='background:{row_bg};'>"
+                f"<td style='{td_style}white-space:nowrap;'>{tipo_html}</td>"
+                f"<td style='{td_style}'>{nome_html}{loja_link}</td>"
+                f"<td style='{td_style}white-space:nowrap;'>"
+                f"<div><strong>{_esc(r['valor_nerdoletas'])} NL</strong></div>"
+                f"<div style='font-size:12px;color:#475569;'>vs {_esc(_fmt_brl(r['menor_preco_brl']))}</div>"
+                f"</td>"
+                f"<td style='{td_style}white-space:nowrap;'>{vantagem_badge}"
+                f"<span style='font-size:12px;color:#334155;'>{_esc(taxa_txt)}</span></td>"
+                "</tr>"
+            )
+        html_parts.append("</tbody></table>")
+    else:
+        html_parts.append(
+            "<p style='margin:0;font-size:13px;color:#64748b;'>Nenhuma pechincha em Nerdoletas hoje.</p>"
+        )
+    html_parts.append("</td></tr>")
+
+    # Rodapé
+    html_parts.append(
+        "<tr><td style='padding:16px 24px 20px;border-top:1px solid #e2e8f0;margin-top:12px;'>"
+        f"<div style='font-size:12px;color:#64748b;'>"
+        f"Planilha completa em anexo: <strong>comparacao_unificada.csv</strong> ({len(linhas)} itens ativos fora da coleção). "
+        f"Quanto maior o valor em <strong>R$/NL</strong>, mais suas Nerdoletas rendem naquela troca ou leilão."
+        "</div></td></tr>"
+        "</table></body></html>"
+    )
+    return assunto, corpo_txt, "\n".join(html_parts)
 
 
 def enviar_email_resumo(
