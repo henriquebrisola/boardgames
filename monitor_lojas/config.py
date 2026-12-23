@@ -45,9 +45,10 @@ CAMINHO_CSV: Path = BASE_DIR / "saida" / "precos_lojas.csv"
 CAMINHO_SITEMAP_CACHE: Path = BASE_DIR / "saida" / "radartabuleiro_sitemap.json"
 CAMINHO_DEBUG_HTML: Path = BASE_DIR / "saida" / "debug_sem_grid.html"
 
-# Intervalo aleatório (em segundos) entre consultas para reduzir chance de bloqueio
-DELAY_MIN_SEGUNDOS: float = 0.8
-DELAY_MAX_SEGUNDOS: float = 1.6
+# Paralelismo controlado e intervalo aleatório entre requisições por worker
+MAX_WORKERS: int = 5
+DELAY_MIN_SEGUNDOS: float = 0.25
+DELAY_MAX_SEGUNDOS: float = 0.6
 
 # Parâmetros de alerta de preço "muito barato"
 HORAS_LEILAO_ALERTA: float = 24.0
@@ -203,4 +204,4 @@ SAFE_TITLE_SUFFIX_TOKENS: frozenset[str] = frozenset(
         "calamity",
         "gears",
     }
-)
+)

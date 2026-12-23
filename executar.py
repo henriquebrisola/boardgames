@@ -7,7 +7,7 @@ from comparador import (
     sincronizar_jogos_py,
 )
 from monitor_leiloes.nerdolada_leiloes import executar_coleta_leiloes
-from monitor_lojas.config import LUDOPEDIA_ACCESS_TOKEN
+from monitor_lojas.config import LUDOPEDIA_ACCESS_TOKEN, MAX_WORKERS
 from monitor_lojas.main import executar_monitoramento
 from monitor_trocas.nerdolada_trocas import executar_coleta_trocas
 from notificador import enviar_email_resumo
@@ -23,6 +23,7 @@ def executar_tudo(
     ordenar_por: str = "oportunidade",
     enviar_email: bool = False,
     somente_com_alertas: bool = False,
+    max_workers: int = MAX_WORKERS,
 ) -> dict:
     if not so_comparar:
         if LUDOPEDIA_ACCESS_TOKEN:
@@ -47,6 +48,7 @@ def executar_tudo(
         executar_monitoramento(
             horas_minimas=0.0 if forcar_precos else horas_cache,
             consultar_varejo=not apenas_ludopedia,
+            max_workers=max_workers,
         )
 
     resumo = gerar_comparacao_unificada(
@@ -117,6 +119,12 @@ def main() -> None:
         action="store_true",
         help="Com --enviar-email, só envia o e-mail quando houver alertas de preço barato.",
     )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=MAX_WORKERS,
+        help=f"Workers paralelos na coleta multi-loja (padrão: {MAX_WORKERS}).",
+    )
     args = parser.parse_args()
 
     executar_tudo(
@@ -129,6 +137,7 @@ def main() -> None:
         ordenar_por=args.ordenar,
         enviar_email=args.enviar_email,
         somente_com_alertas=args.somente_com_alertas,
+        max_workers=args.workers,
     )
 
 

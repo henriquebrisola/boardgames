@@ -10,7 +10,7 @@ import comparador
 import notificador
 from colecao import ludopedia_colecao as colecao
 from monitor_leiloes import nerdolada_leiloes
-from monitor_lojas import coletor, lojas, parser as lp_parser
+from monitor_lojas import atualizar_top_jogos, coletor, lojas, parser as lp_parser
 from monitor_trocas import nerdolada_trocas
 
 
@@ -199,6 +199,37 @@ class TestColecaoECache(unittest.TestCase):
             self.assertEqual(linhas[0]["preco"], "350.0")
             self.assertEqual(linhas[0]["preco_anterior_brl"], "450.00")
 
+    def test_buscar_ofertas_multi_loja_api_paralelo(self):
+        jogos = [
+            {"nome": "Everdell", "url": None},
+            {"nome": "Wingspan", "url": None},
+            {"nome": "ErroSimulado", "url": None},
+        ]
+
+        def _fake_consultar(session, nome, **kwargs):
+            if nome == "ErroSimulado":
+                raise RuntimeError("falha de rede simulada")
+            return lojas.ResultadoMultiLoja(
+                jogo=nome,
+                amazon=lojas.OfertaLoja(
+                    loja="Amazon",
+                    preco=100.0,
+                    condicao="novo",
+                    titulo=nome,
+                    url="https://amazon.com.br/x",
+                ),
+            )
+
+        with mock.patch.object(coletor, "consultar_todas_lojas_jogo", side_effect=_fake_consultar), \
+             mock.patch.object(coletor, "dormir_entre_requisicoes", return_value=None):
+            resultados, erros = coletor.buscar_ofertas_multi_loja_api(
+                jogos, consultar_varejo=False, max_workers=3
+            )
+
+        self.assertEqual(erros, {"ErroSimulado"})
+        self.assertEqual(set(resultados.keys()), {"Everdell", "Wingspan"})
+        self.assertEqual(resultados["Everdell"][0].preco, 100.0)
+
 
 class TestComparadorUnificado(unittest.TestCase):
     def test_comparacao_unificada_filtra_tenho_e_favoritos_e_alerta_24h(self):
@@ -328,6 +359,8 @@ class TestNotificadorEmail(unittest.TestCase):
                         "menor_preco_brl": "88.50",
                         "loja_menor_preco": "Ludopedia",
                         "horas_restantes": "",
+                        "brl_por_nerdoleta": "0.4425",
+                        "nerdoletas_por_brl": "2.2599",
                         "motivo_alerta": "R$ 0.44/NL (+81% vs mediana)",
                         "url_nerdolada": "https://www.nerdolada.com.br/mercado-de-trocas/732",
                     }
@@ -350,6 +383,11 @@ class TestNotificadorEmail(unittest.TestCase):
             self.assertIn("2 alerta(s)", assunto)
             self.assertIn("Wingspan", txt)
             self.assertIn("Scout", corpo_html)
+            self.assertIn("2,26 NL/R$", corpo_html)
+            self.assertLess(
+                corpo_html.index("Muito barato em Nerdoletas"),
+                corpo_html.index("Muito barato em Reais"),
+            )
 
             with mock.patch.dict(
                 os.environ,
@@ -374,6 +412,43 @@ class TestNotificadorEmail(unittest.TestCase):
     def test_pula_envio_quando_sem_alertas_e_somente_com_alertas(self):
         resumo = {"alertas_reais": [], "alertas_nerdoletas": [], "linhas": []}
         self.assertFalse(notificador.enviar_email_resumo(resumo, somente_com_alertas=True))
+
+
+class TestAtualizarTopJogos(unittest.TestCase):
+    def test_parse_ranking_html_extrai_apenas_titulos(self):
+        html = """
+        <div class="media">
+          <div class="media-body">
+            <h4 class="media-heading"><a href="/jogo/brass-birmingham">Brass: Birmingham</a></h4>
+            <div class="rank-info"><a href="/jogo/brass-birmingham">1723</a></div>
+          </div>
+        </div>
+        <div class="media">
+          <div class="media-body">
+            <h4 class="media-heading"><a href="/jogo/projeto-gaia">Projeto Gaia</a></h4>
+          </div>
+        </div>
+        """
+        self.assertEqual(
+            atualizar_top_jogos.parse_ranking_html(html),
+            ["Brass: Birmingham", "Projeto Gaia"],
+        )
+
+    def test_atualizar_jogos_py_sem_remocao(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            jogos_path = Path(tmp) / "jogos.py"
+            jogos_path.write_text(
+                'JOGOS = [{"nome": "Meu Jogo Custom", "url": "https://ex.com"}]\n',
+                encoding="utf-8",
+            )
+            lista, adicionados = atualizar_top_jogos.atualizar_jogos_py_sem_remocao(
+                ["meu jogo custom", "Brass: Birmingham", "Gloomhaven"],
+                caminho_jogos_py=jogos_path,
+            )
+            self.assertEqual(adicionados, 2)
+            self.assertEqual(len(lista), 3)
+            self.assertEqual(lista[0], {"nome": "Meu Jogo Custom", "url": "https://ex.com"})
+            self.assertIn("Brass: Birmingham", jogos_path.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

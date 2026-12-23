@@ -18,6 +18,7 @@ try:
         CAMINHO_CSV,
         CAMINHO_DEBUG_HTML,
         LUDOPEDIA_ACCESS_TOKEN,
+        MAX_WORKERS,
         USAR_PLAYWRIGHT,
     )
     from .jogos import ItemJogo
@@ -36,6 +37,7 @@ except ImportError:
         CAMINHO_CSV,
         CAMINHO_DEBUG_HTML,
         LUDOPEDIA_ACCESS_TOKEN,
+        MAX_WORKERS,
         USAR_PLAYWRIGHT,
     )
     from jogos import ItemJogo
@@ -62,6 +64,7 @@ def executar_monitoramento(
     filtro_jogo: Optional[str] = None,
     validar_anuncio: bool = True,
     consultar_varejo: bool = True,
+    max_workers: int = MAX_WORKERS,
 ) -> list[Oferta]:
     importlib.invalidate_caches()
     importlib.reload(jogos_mod)
@@ -87,6 +90,7 @@ def executar_monitoramento(
             jogos_pendentes,
             validar_anuncio=validar_anuncio,
             consultar_varejo=consultar_varejo,
+            max_workers=max_workers,
         )
         for item in jogos_pendentes:
             nome = item["nome"]
@@ -167,6 +171,12 @@ def main() -> None:
         action="store_true",
         help="Consulta apenas a Ludopedia (pula Amazon, Mercado Livre e outras lojas).",
     )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=MAX_WORKERS,
+        help=f"Quantidade de workers paralelos na coleta multi-loja (padrão: {MAX_WORKERS}).",
+    )
     args = parser.parse_args()
 
     horas = 0.0 if args.force else args.horas
@@ -175,6 +185,7 @@ def main() -> None:
         filtro_jogo=args.jogo,
         validar_anuncio=not args.sem_validar_pagina,
         consultar_varejo=not args.apenas_ludopedia,
+        max_workers=args.workers,
     )
 
 

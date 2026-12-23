@@ -40,6 +40,7 @@ boardgames/
 │       └── colecao_ludopedia.csv
 ├── monitor_lojas/
 │   ├── __init__.py
+│   ├── atualizar_top_jogos.py        # Insere o Top 1000 do ranking da Ludopedia em jogos.py (sem remover)
 │   ├── config.py                     # Configurações, carregamento do .env e limiares de alerta
 │   ├── jogos.py                      # Lista de jogos monitorados (sincronizada automaticamente)
 │   ├── parser.py                     # Filtros anti-expansão, anti-acessório e anti-leilão
@@ -127,6 +128,8 @@ No repositório do GitHub, acesse **Settings → Secrets and variables → Actio
 
 ```bash
 py colecao/ludopedia_colecao.py
+py -m monitor_lojas.atualizar_top_jogos          # adiciona Top 1000 da Ludopedia (sem remover)
+py -m monitor_lojas.atualizar_top_jogos --dry-run
 py -m monitor_lojas.main --jogo "Wingspan" --force
 py monitor_trocas/nerdolada_trocas.py
 py monitor_leiloes/nerdolada_leiloes.py

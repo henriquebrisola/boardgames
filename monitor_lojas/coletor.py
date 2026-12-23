@@ -1,6 +1,8 @@
 import csv
 import random
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -16,6 +18,7 @@ try:
         DELAY_MIN_SEGUNDOS,
         HEADERS,
         LUDOPEDIA_ACCESS_TOKEN,
+        MAX_WORKERS,
         ORDENACAO_LOJA,
         ROTA_LOJA_BG,
     )
@@ -41,6 +44,7 @@ except ImportError:
         DELAY_MIN_SEGUNDOS,
         HEADERS,
         LUDOPEDIA_ACCESS_TOKEN,
+        MAX_WORKERS,
         ORDENACAO_LOJA,
         ROTA_LOJA_BG,
     )
@@ -294,38 +298,86 @@ def buscar_ofertas_multi_loja_api(
     jogos_pendentes: list[ItemJogo],
     validar_anuncio: bool = True,
     consultar_varejo: bool = True,
+    max_workers: int = MAX_WORKERS,
 ) -> tuple[dict[str, list[Oferta]], set[str]]:
     """
     Coleta ofertas via API oficial da Ludopedia + RadarTabuleiro (Mercado Livre / lojas)
-    + Buscapé (Amazon / varejo), sem precisar abrir navegador Playwright.
+    + Buscapé (Amazon / varejo) com paralelismo controlado (`ThreadPoolExecutor`).
+    Cada thread usa sua própria `requests.Session` para segurança de concorrência.
     """
     resultados: dict[str, list[Oferta]] = {}
     erros: set[str] = set()
     if not jogos_pendentes:
         return resultados, erros
 
-    with requests.Session() as session:
-        slug_map_rt = carregar_sitemap_radartabuleiro(session) if consultar_varejo else {}
+    workers = max(1, min(int(max_workers or 1), len(jogos_pendentes)))
+    total = len(jogos_pendentes)
 
-        for idx, item in enumerate(jogos_pendentes):
-            nome = item["nome"]
-            agora = datetime.now().astimezone().isoformat(timespec="seconds")
-            try:
-                res = consultar_todas_lojas_jogo(
-                    session,
-                    nome,
-                    slug_map_rt=slug_map_rt,
-                    validar_pagina_ludopedia=validar_anuncio,
-                    consultar_varejo=consultar_varejo,
-                )
-                oferta = resultado_multi_loja_para_oferta(res, timestamp_iso=agora)
-                resultados[nome] = [oferta] if oferta is not None else []
-            except Exception as exc:
-                print(f"[{nome}] Erro na coleta multi-loja: {exc}")
-                erros.add(nome)
+    with requests.Session() as sess_sitemap:
+        slug_map_rt = carregar_sitemap_radartabuleiro(sess_sitemap) if consultar_varejo else {}
 
-            if idx < len(jogos_pendentes) - 1:
+    thread_local = threading.local()
+    sessions_lock = threading.Lock()
+    sessions_abertas: list[requests.Session] = []
+
+    def _obter_session() -> requests.Session:
+        sess = getattr(thread_local, "session", None)
+        if sess is None:
+            sess = requests.Session()
+            thread_local.session = sess
+            with sessions_lock:
+                sessions_abertas.append(sess)
+        return sess
+
+    def _processar_jogo(nome: str) -> tuple[str, Optional[list[Oferta]], Optional[Exception]]:
+        agora = datetime.now().astimezone().isoformat(timespec="seconds")
+        sess = _obter_session()
+        try:
+            res = consultar_todas_lojas_jogo(
+                sess,
+                nome,
+                slug_map_rt=slug_map_rt,
+                validar_pagina_ludopedia=validar_anuncio,
+                consultar_varejo=consultar_varejo,
+            )
+            oferta = resultado_multi_loja_para_oferta(res, timestamp_iso=agora)
+            return nome, ([oferta] if oferta is not None else []), None
+        except Exception as exc:
+            return nome, None, exc
+        finally:
+            if total > 1:
                 dormir_entre_requisicoes()
+
+    print(f"[PARALELO] Consultando {total} jogo(s) com {workers} worker(s)...")
+    try:
+        if workers == 1:
+            for idx, item in enumerate(jogos_pendentes, start=1):
+                nome, lista, exc = _processar_jogo(item["nome"])
+                if exc is not None:
+                    print(f"[{nome}] Erro na coleta multi-loja: {exc}")
+                    erros.add(nome)
+                else:
+                    resultados[nome] = lista or []
+                if idx % 50 == 0 or idx == total:
+                    print(f"[PROGRESSO] {idx}/{total} jogo(s) processado(s).")
+        else:
+            with ThreadPoolExecutor(max_workers=workers) as executor:
+                futuros = [
+                    executor.submit(_processar_jogo, item["nome"])
+                    for item in jogos_pendentes
+                ]
+                for idx, futuro in enumerate(as_completed(futuros), start=1):
+                    nome, lista, exc = futuro.result()
+                    if exc is not None:
+                        print(f"[{nome}] Erro na coleta multi-loja: {exc}")
+                        erros.add(nome)
+                    else:
+                        resultados[nome] = lista or []
+                    if idx % 50 == 0 or idx == total:
+                        print(f"[PROGRESSO] {idx}/{total} jogo(s) processado(s).")
+    finally:
+        for sess in sessions_abertas:
+            sess.close()
 
     return resultados, erros
 
