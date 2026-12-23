@@ -1,6 +1,7 @@
 import csv
 import re
 import statistics
+import time
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -17,6 +18,7 @@ try:
         LUDOPEDIA_ACCESS_TOKEN,
     )
     from monitor_lojas.lojas import consultar_todas_lojas_jogo
+    from monitor_lojas.parser import chave_canonica_jogo as normalizar_chave
 except ImportError:
     import sys
 
@@ -27,6 +29,7 @@ except ImportError:
         LUDOPEDIA_ACCESS_TOKEN,
     )
     from monitor_lojas.lojas import consultar_todas_lojas_jogo
+    from monitor_lojas.parser import chave_canonica_jogo as normalizar_chave
 
 TIMEOUT_SEGUNDOS = 20
 
@@ -91,15 +94,6 @@ class CaixaPremiada:
     bonus_extras: str = ""
     tem_jogo_extra: bool = False
     jogos: list[str] = field(default_factory=list)
-
-
-def normalizar_chave(texto: str) -> str:
-    sem_acento = (
-        unicodedata.normalize("NFKD", texto or "")
-        .encode("ascii", "ignore")
-        .decode("ascii")
-    )
-    return re.sub(r"[^a-z0-9]+", " ", sem_acento.lower()).strip()
 
 
 def _parse_preco_brl(texto: str) -> Optional[float]:
@@ -345,6 +339,81 @@ def _carregar_precos_csv(caminho_precos: Path = CAMINHO_PRECOS_CSV) -> dict[str,
     return mapa
 
 
+def _carregar_cache_caixas_csv(caminho_csv: Path = CAMINHO_CAIXAS_CSV) -> dict[str, dict]:
+    """Carrega o último preço salvo por jogo em nerdolada_caixas.csv para fallback."""
+    if not caminho_csv.exists():
+        return {}
+    mapa: dict[str, dict] = {}
+    with caminho_csv.open(encoding="utf-8", newline="") as f:
+        for row in csv.DictReader(f):
+            nome = (row.get("jogo") or "").strip()
+            preco_raw = (row.get("preco_jogo_brl") or "").strip()
+            if not nome or not preco_raw:
+                continue
+            try:
+                preco = float(preco_raw.replace(",", "."))
+            except ValueError:
+                continue
+            if preco <= 0:
+                continue
+            mapa[normalizar_chave(nome)] = {
+                "jogo": nome,
+                "preco": preco,
+                "loja": (row.get("loja") or "Ludopedia").strip(),
+                "url": (row.get("url_jogo") or "").strip(),
+            }
+    return mapa
+
+
+def _extrair_espera_retry_after(exc: Exception, espera_padrao: float) -> float:
+    resp = getattr(exc, "response", None)
+    if resp is not None and getattr(resp, "headers", None):
+        ra = str(resp.headers.get("Retry-After") or "").strip()
+        if ra.isdigit():
+            return float(max(1, min(int(ra), 15)))
+    return espera_padrao
+
+
+def _eh_erro_429(exc: Exception) -> bool:
+    resp = getattr(exc, "response", None)
+    if resp is not None and getattr(resp, "status_code", None) == 429:
+        return True
+    return "429" in str(exc)
+
+
+def _consultar_preco_com_retry(
+    sess: requests.Session,
+    nome_jogo: str,
+    max_tentativas: int = 3,
+    backoff_base: float = 2.0,
+) -> Optional[dict]:
+    """Consulta lojas com retry/backoff quando recebe HTTP 429."""
+    for tentativa in range(1, max_tentativas + 1):
+        try:
+            res = consultar_todas_lojas_jogo(sess, nome_jogo)
+            melhor = res.menor_oferta()
+            if melhor and melhor.preco > 0:
+                return {
+                    "jogo": nome_jogo,
+                    "preco": float(melhor.preco),
+                    "loja": melhor.loja,
+                    "url": melhor.url,
+                }
+            return None
+        except Exception as exc:
+            if _eh_erro_429(exc) and tentativa < max_tentativas:
+                espera = _extrair_espera_retry_after(exc, backoff_base * tentativa)
+                print(
+                    f"[CAIXAS] HTTP 429 ao consultar '{nome_jogo}'; "
+                    f"aguardando {espera:.0f}s (tentativa {tentativa}/{max_tentativas})..."
+                )
+                time.sleep(espera)
+                continue
+            print(f"[CAIXAS] Falha ao consultar preço de '{nome_jogo}': {exc}")
+            return None
+    return None
+
+
 def avaliar_caixas_premiadas(
     caixas: list[CaixaPremiada],
     precos_map: Optional[dict[str, dict]] = None,
@@ -357,9 +426,10 @@ def avaliar_caixas_premiadas(
     """
     Avalia se cada caixa premiada vale a pena com base no preço real em R$ de cada jogo:
       1) Média de valor de todos os jogos > valor da caixa (chances iguais por padrão);
-      2) Menor jogo >= 50% do valor da caixa, a não ser que haja premiação com jogo extra.
+      2) Menor jogo >= 50% do valor da caixa.
     """
     mapa = dict(precos_map) if precos_map is not None else _carregar_precos_csv(caminho_precos)
+    cache_anterior = _carregar_cache_caixas_csv(caminho_csv)
     sess = session or requests.Session()
     resultados: list[dict] = []
     linhas_jogos: list[dict] = []
@@ -374,22 +444,19 @@ def avaliar_caixas_premiadas(
             info = mapa.get(chave)
 
             if info is None and consultar_faltantes:
-                try:
-                    res = consultar_todas_lojas_jogo(
-                        sess,
-                        nome_jogo,
+                info = _consultar_preco_com_retry(sess, nome_jogo)
+                if info is not None:
+                    mapa[chave] = info
+
+            if info is None:
+                fallback = cache_anterior.get(chave)
+                if fallback is not None:
+                    info = fallback
+                    mapa[chave] = info
+                    print(
+                        f"[CAIXAS] Fallback: reaproveitando último preço salvo de "
+                        f"'{nome_jogo}' ({_fmt_brl_ptbr(info['preco'])} - {info['loja']})."
                     )
-                    melhor = res.menor_oferta()
-                    if melhor and melhor.preco > 0:
-                        info = {
-                            "jogo": nome_jogo,
-                            "preco": float(melhor.preco),
-                            "loja": melhor.loja,
-                            "url": melhor.url,
-                        }
-                        mapa[chave] = info
-                except Exception as exc:
-                    print(f"[CAIXAS] Falha ao consultar preço de '{nome_jogo}': {exc}")
 
             if info is not None:
                 abaixo_metade = info["preco"] < (caixa.preco_brl / 2.0)

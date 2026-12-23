@@ -7,6 +7,8 @@ from email.message import EmailMessage
 from pathlib import Path
 from typing import Optional
 
+from monitor_lojas.parser import chave_canonica_jogo
+
 
 def _esc(valor: object) -> str:
     return html.escape(str(valor or ""))
@@ -120,7 +122,7 @@ def _coletar_sem_preco(
         nome = str(r.get("jogo") or "").strip()
         if not nome:
             continue
-        chave = nome.lower()
+        chave = chave_canonica_jogo(nome)
         todos.setdefault(chave, nome)
         if not str(r.get("menor_preco_brl") or "").strip():
             sem_preco.setdefault(chave, nome)
@@ -129,12 +131,13 @@ def _coletar_sem_preco(
         for j in c.get("jogos_detalhe") or []:
             nome = str(j.get("jogo") or "").strip()
             if nome:
-                todos.setdefault(nome.lower(), nome)
+                todos.setdefault(chave_canonica_jogo(nome), nome)
         for nome_sp in c.get("jogos_sem_preco") or []:
             nome = str(nome_sp or "").strip()
             if nome:
-                todos.setdefault(nome.lower(), nome)
-                sem_preco.setdefault(nome.lower(), nome)
+                chave = chave_canonica_jogo(nome)
+                todos.setdefault(chave, nome)
+                sem_preco.setdefault(chave, nome)
 
     lista_sem_preco = sorted(sem_preco.values(), key=lambda s: s.lower())
     return lista_sem_preco, len(todos)
@@ -291,7 +294,7 @@ def montar_conteudo_email_caixas(caixas: list[dict]) -> tuple[str, str, str]:
             "</td>",
             "<td width='50%' style='padding:12px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;'>"
             "<div style='font-size:11px;color:#991b1b;text-transform:uppercase;font-weight:700;'>Sem preço</div>"
-            f"<div style='font-size:21px;font-weight:700;color:#7f1d1d;margin-top:2px;'>{len(jogos_sem_preco)}/{total_jogos}</div>"
+            f"<div style='font-size:21px;font-weight:700;color:#7f1d1d;margin-top:2px;'>{len(jogos_sem_preco)}</div>"
             "</td></tr></table></td></tr>",
             _render_secao_caixas_html(caixas, th_style, td_style),
             _render_secao_sem_preco_html(jogos_sem_preco, total_jogos),
@@ -337,6 +340,7 @@ def montar_conteudo_email(resumo: dict) -> tuple[str, str, str]:
         alertas_reais,
         key=lambda a: -_extrair_maior_desconto_pct(a.get("motivos") or []),
     )
+    alertas_reais_top = alertas_reais_ord[:10]
 
     # Ordena alertas em NL: leilões expirando logo primeiro, depois trocas
     alertas_nl_ord = sorted(
@@ -406,8 +410,12 @@ def montar_conteudo_email(resumo: dict) -> tuple[str, str, str]:
         partes_txt.append("Nenhum jogo da lista de desejos em leilão, troca ou preço bom hoje.")
 
     partes_txt.append(f"\n=== MUITO BARATO EM REAIS ({len(alertas_reais_ord)}) ===")
-    if alertas_reais_ord:
-        for a in alertas_reais_ord:
+    if alertas_reais_top:
+        if len(alertas_reais_ord) > len(alertas_reais_top):
+            partes_txt.append(
+                f"Exibindo top {len(alertas_reais_top)} maiores descontos de {len(alertas_reais_ord)} alertas."
+            )
+        for a in alertas_reais_top:
             motivos_fmt = " | ".join(_fmt_brl_em_texto(m) for m in (a.get("motivos") or []))
             partes_txt.append(
                 f"- {a['jogo']}: {_fmt_brl(a['preco'])} ({a['loja']}) | {motivos_fmt} | {a['url']}"
@@ -469,7 +477,7 @@ def montar_conteudo_email(resumo: dict) -> tuple[str, str, str]:
         "</td>",
         "<td width='20%' style='padding:10px 10px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;'>"
         "<div style='font-size:10px;color:#991b1b;text-transform:uppercase;font-weight:700;'>Sem preço</div>"
-        f"<div style='font-size:19px;font-weight:700;color:#7f1d1d;margin-top:2px;'>{len(jogos_sem_preco)}/{total_jogos_avaliados}</div>"
+        f"<div style='font-size:19px;font-weight:700;color:#7f1d1d;margin-top:2px;'>{len(jogos_sem_preco)}</div>"
         "</td>",
         "</tr></table>",
         "</td></tr>",
@@ -662,13 +670,19 @@ def montar_conteudo_email(resumo: dict) -> tuple[str, str, str]:
         )
     html_parts.append("</td></tr>")
 
-    # 4º: Muito barato em Reais
+    # 4º: Muito barato em Reais (mostra apenas top 10, mantendo total no card e título)
     html_parts.append("<tr><td style='padding:16px 24px 8px;'>")
+    sub_reais = (
+        f" <span style='font-size:12px;font-weight:400;color:#64748b;'>"
+        f"Top {len(alertas_reais_top)} maiores descontos</span>"
+        if len(alertas_reais_ord) > len(alertas_reais_top)
+        else ""
+    )
     html_parts.append(
         f"<h3 style='margin:0 0 10px;font-size:16px;color:#0f172a;'>"
-        f"Muito barato em Reais ({len(alertas_reais_ord)})</h3>"
+        f"Muito barato em Reais ({len(alertas_reais_ord)}){sub_reais}</h3>"
     )
-    if alertas_reais_ord:
+    if alertas_reais_top:
         html_parts.append(
             "<table role='presentation' width='100%' cellpadding='0' cellspacing='0' "
             "style='border-collapse:collapse;border:1px solid #e2e8f0;border-radius:8px;overflow:hidden;'>"
@@ -678,7 +692,7 @@ def montar_conteudo_email(resumo: dict) -> tuple[str, str, str]:
             f"<th style='{th_style}'>Por que vale a pena</th>"
             "</tr></thead><tbody>"
         )
-        for idx, a in enumerate(alertas_reais_ord):
+        for idx, a in enumerate(alertas_reais_top):
             row_bg = "#ffffff" if idx % 2 == 0 else "#f8fafc"
             motivos = a.get("motivos") or []
             maior_desc = _extrair_maior_desconto_pct(motivos)
@@ -705,6 +719,11 @@ def montar_conteudo_email(resumo: dict) -> tuple[str, str, str]:
                 "</tr>"
             )
         html_parts.append("</tbody></table>")
+        if len(alertas_reais_ord) > len(alertas_reais_top):
+            html_parts.append(
+                f"<div style='font-size:11px;color:#64748b;margin-top:6px;'>"
+                f"Exibindo os 10 maiores descontos de {len(alertas_reais_ord)} alertas em R$.</div>"
+            )
     else:
         html_parts.append(
             "<p style='margin:0;font-size:13px;color:#64748b;'>Nenhum jogo muito barato em R$ hoje.</p>"

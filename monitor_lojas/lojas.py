@@ -21,6 +21,7 @@ try:
         Oferta,
         eh_anuncio_nao_base_pela_pagina,
         motivo_rejeicao_jogo_base,
+        nome_canonico_jogo,
         normalizar_chave,
         normalizar_texto,
         parse_ofertas_api,
@@ -38,6 +39,7 @@ except ImportError:
         Oferta,
         eh_anuncio_nao_base_pela_pagina,
         motivo_rejeicao_jogo_base,
+        nome_canonico_jogo,
         normalizar_chave,
         normalizar_texto,
         parse_ofertas_api,
@@ -161,9 +163,10 @@ def consultar_ludopedia_api(
     if not token:
         return None
 
+    nome_busca = nome_canonico_jogo(nome_jogo)
     headers = {**HEADERS, "Authorization": f"Bearer {token}"}
     params = {
-        "search": nome_jogo,
+        "search": nome_busca,
         "page": 1,
         "rows": 40,
         "o": ORDENACAO_LOJA,
@@ -176,11 +179,11 @@ def consultar_ludopedia_api(
     resp = session.get(URL_LUDOPEDIA_API_ANUNCIOS, params=params, headers=headers, timeout=20)
     resp.raise_for_status()
     payload = resp.json()
-    url_fallback = f"https://ludopedia.com.br/loja/bg?q={nome_jogo}&o={ORDENACAO_LOJA}"
-    ofertas = parse_ofertas_api(payload, nome_jogo, url_fallback, debug=debug)
+    url_fallback = f"https://ludopedia.com.br/loja/bg?q={nome_busca}&o={ORDENACAO_LOJA}"
+    ofertas = parse_ofertas_api(payload, nome_busca, url_fallback, debug=debug)
 
     if not ofertas:
-        id_jogo = _encontrar_id_jogo_exato(payload, nome_jogo)
+        id_jogo = _encontrar_id_jogo_exato(payload, nome_busca)
         if id_jogo is not None:
             if debug:
                 print(f"[AGRUPADO API] {nome_jogo}: filtrando por id_jogo={id_jogo}")
@@ -189,10 +192,13 @@ def consultar_ludopedia_api(
                 URL_LUDOPEDIA_API_ANUNCIOS, params=params, headers=headers, timeout=20
             )
             resp2.raise_for_status()
-            ofertas = parse_ofertas_api(resp2.json(), nome_jogo, url_fallback, debug=debug)
+            ofertas = parse_ofertas_api(resp2.json(), nome_busca, url_fallback, debug=debug)
 
     if not ofertas:
         return None
+
+    for o in ofertas:
+        o.jogo = nome_jogo
 
     if not validar_pagina:
         return ofertas[0]

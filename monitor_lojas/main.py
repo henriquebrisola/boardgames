@@ -65,6 +65,7 @@ def executar_monitoramento(
     validar_anuncio: bool = True,
     consultar_varejo: bool = True,
     max_workers: int = MAX_WORKERS,
+    prioridades: Optional[dict[str, int]] = None,
 ) -> list[Oferta]:
     importlib.invalidate_caches()
     importlib.reload(jogos_mod)
@@ -82,7 +83,27 @@ def executar_monitoramento(
         jogos_alvo,
         caminho_csv=CAMINHO_CSV,
         horas_minimas=horas_minimas,
+        prioridades=prioridades,
     )
+    if prioridades and jogos_pendentes:
+        from collections import Counter
+
+        try:
+            from .parser import chave_canonica_jogo
+        except ImportError:
+            from parser import chave_canonica_jogo
+        pri_norm = {}
+        for k, v in prioridades.items():
+            ck = chave_canonica_jogo(k)
+            if ck and (ck not in pri_norm or v < pri_norm[ck]):
+                pri_norm[ck] = v
+        nomes_rank = {0: "trocas", 1: "leilões", 2: "caixas", 3: "desejos"}
+        cont = Counter(pri_norm.get(chave_canonica_jogo(j["nome"]), 4) for j in jogos_pendentes)
+        resumo_pri = ", ".join(
+            f"{nomes_rank.get(r, 'restantes')}={cont[r]}"
+            for r in sorted(cont.keys())
+        )
+        print(f"[PRIORIDADE] Ordem de coleta ({len(jogos_pendentes)} jogo(s)): {resumo_pri}")
     erros: set[str] = set()
 
     if LUDOPEDIA_ACCESS_TOKEN:

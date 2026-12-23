@@ -48,6 +48,36 @@ def normalizar_chave(texto: str) -> str:
     return "".join(ch for ch in nfkd if not unicodedata.combining(ch))
 
 
+# Aliases conhecidos entre nomes da Nerdolada e nomes oficiais da Ludopedia
+ALIASES_JOGOS: dict[str, str] = {
+    "linez sucessos dos videogames": "Linez: Sucessos do Video Game",
+    "linez sucessos do videogame": "Linez: Sucessos do Video Game",
+    "ticket to ride ny": "Ticket to Ride: New York",
+    "palacios de carrara": "Os Palácios de Carrara: Segunda Edição",
+    "os palacios de carrara": "Os Palácios de Carrara: Segunda Edição",
+    "palacios de carrara segunda edicao": "Os Palácios de Carrara: Segunda Edição",
+}
+
+
+def _limpar_para_alias(texto: str) -> str:
+    base = normalizar_chave(texto)
+    return re.sub(r"[^a-z0-9]+", " ", base).strip()
+
+
+def nome_canonico_jogo(nome_jogo: str) -> str:
+    """Retorna o nome canônico da Ludopedia quando há alias conhecido."""
+    limpo = normalizar_texto(nome_jogo)
+    return ALIASES_JOGOS.get(_limpar_para_alias(limpo), limpo)
+
+
+def chave_canonica_jogo(nome_jogo: str) -> str:
+    """Chave estável que unifica aliases e artigos iniciais ('o', 'a', 'os', 'as')."""
+    canonico = nome_canonico_jogo(nome_jogo)
+    chave = _limpar_para_alias(canonico)
+    chave = re.sub(r"^(?:os|as|o|a)\s+", "", chave).strip()
+    return chave
+
+
 def chave_ordenacao_alfabetica(nome_jogo: str) -> tuple[str, str]:
     """Chave de ordenação case-insensitive e sem acentos, preservando desempate."""
     base = normalizar_texto(nome_jogo).lower()

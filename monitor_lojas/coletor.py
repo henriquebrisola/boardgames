@@ -30,6 +30,7 @@ try:
     )
     from .parser import (
         Oferta as OfertaBase,
+        chave_canonica_jogo,
         chave_ordenacao_alfabetica,
         eh_anuncio_nao_base_pela_pagina,
         normalizar_chave,
@@ -56,6 +57,7 @@ except ImportError:
     )
     from parser import (
         Oferta as OfertaBase,
+        chave_canonica_jogo,
         chave_ordenacao_alfabetica,
         eh_anuncio_nao_base_pela_pagina,
         normalizar_chave,
@@ -161,20 +163,68 @@ def carregar_registros_csv(caminho_csv: Path) -> list[dict]:
         return [dict(row) for row in reader if any((v or "").strip() for v in row.values())]
 
 
+def ordenar_jogos_por_prioridade(
+    jogos: list[ItemJogo],
+    registros_existentes: list[dict],
+    prioridades: Optional[dict[str, int]] = None,
+) -> list[ItemJogo]:
+    """
+    Ordena jogos para coleta:
+      1) Menor número de prioridade primeiro (ex.: 0=trocas, 1=leilões, 2=caixas, 3=desejos, 4=demais);
+      2) Dentro do mesmo grupo, jogos nunca atualizados primeiro, depois os mais antigos.
+    """
+    ultima_por_chave: dict[str, datetime] = {}
+    for row in registros_existentes:
+        chave = chave_canonica_jogo(row.get("jogo") or "")
+        if not chave:
+            continue
+        dt_utc = _parse_data_atualizacao(row.get("atualizado_em"))
+        if dt_utc is None:
+            continue
+        atual = ultima_por_chave.get(chave)
+        if atual is None or dt_utc > atual:
+            ultima_por_chave[chave] = dt_utc
+
+    pri_canon: dict[str, int] = {}
+    if prioridades:
+        for nome, rank in prioridades.items():
+            ck = chave_canonica_jogo(nome)
+            if not ck:
+                continue
+            atual = pri_canon.get(ck)
+            if atual is None or rank < atual:
+                pri_canon[ck] = rank
+
+    rank_padrao = (max(pri_canon.values()) + 1) if pri_canon else 0
+    dt_min = datetime.min.replace(tzinfo=timezone.utc)
+
+    def _chave_ordem(item: ItemJogo) -> tuple[int, datetime, tuple[str, str]]:
+        ck = chave_canonica_jogo(item["nome"])
+        rank = pri_canon.get(ck, rank_padrao)
+        dt_ult = ultima_por_chave.get(ck, dt_min)
+        return (rank, dt_ult, chave_ordenacao_alfabetica(item["nome"]))
+
+    return sorted(jogos, key=_chave_ordem)
+
+
 def filtrar_jogos_para_atualizar(
     jogos: list[ItemJogo],
     caminho_csv: Path,
     horas_minimas: float = 24.0,
+    prioridades: Optional[dict[str, int]] = None,
 ) -> tuple[list[ItemJogo], set[str], list[dict]]:
     """
     Retorna:
-      - lista de jogos que precisam ser consultados
+      - lista de jogos que precisam ser consultados (ordenada por prioridade e antiguidade)
       - conjunto de chaves normalizadas de jogos dentro da janela de cache
       - registros existentes no CSV para reaproveitamento e histórico de preços
     """
     registros_existentes = carregar_registros_csv(caminho_csv)
     if horas_minimas <= 0:
-        return list(jogos), set(), registros_existentes
+        ordenados = ordenar_jogos_por_prioridade(
+            list(jogos), registros_existentes, prioridades=prioridades
+        )
+        return ordenados, set(), registros_existentes
 
     limite_utc = datetime.now(timezone.utc) - timedelta(hours=horas_minimas)
 
@@ -206,6 +256,9 @@ def filtrar_jogos_para_atualizar(
         else:
             pendentes.append(item)
 
+    pendentes = ordenar_jogos_por_prioridade(
+        pendentes, registros_existentes, prioridades=prioridades
+    )
     return pendentes, chaves_recentes, registros_existentes
 
 

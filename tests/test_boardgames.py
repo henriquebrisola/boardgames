@@ -22,6 +22,24 @@ class TestLudopediaParser(unittest.TestCase):
         self.assertIsNone(lp_parser.parse_preco_brl("{{anuncio.vl_venda}}"))
         self.assertIsNone(lp_parser.parse_preco_brl("PlaceHolder"))
 
+    def test_aliases_e_chave_canonica_jogo(self):
+        self.assertEqual(
+            lp_parser.nome_canonico_jogo("Linez - Sucessos dos Videogames"),
+            "Linez: Sucessos do Video Game",
+        )
+        self.assertEqual(
+            lp_parser.nome_canonico_jogo("Ticket to Ride NY"),
+            "Ticket to Ride: New York",
+        )
+        self.assertEqual(
+            lp_parser.chave_canonica_jogo("Palácios de Carrara"),
+            lp_parser.chave_canonica_jogo("Os Palácios de Carrara"),
+        )
+        self.assertEqual(
+            lp_parser.chave_canonica_jogo("Os Palácios de Carrara"),
+            lp_parser.chave_canonica_jogo("Os Palácios de Carrara: Segunda Edição"),
+        )
+
     def test_motivo_rejeicao_jogo_base(self):
         self.assertIsNone(lp_parser.motivo_rejeicao_jogo_base("Wingspan", "Wingspan", ""))
         self.assertIsNone(lp_parser.motivo_rejeicao_jogo_base("Flip 7", "Flip 7 sleevados", ""))
@@ -233,6 +251,34 @@ class TestColecaoECache(unittest.TestCase):
         self.assertEqual(set(resultados.keys()), {"Everdell", "Wingspan"})
         self.assertEqual(resultados["Everdell"][0].preco, 100.0)
 
+    def test_ordenar_jogos_por_prioridade_e_antiguidade(self):
+        jogos = [
+            {"nome": "Recente", "url": None},
+            {"nome": "Antigo", "url": None},
+            {"nome": "Nunca", "url": None},
+            {"nome": "Desejo1", "url": None},
+            {"nome": "Caixa1", "url": None},
+            {"nome": "Leilao1", "url": None},
+            {"nome": "Troca1", "url": None},
+        ]
+        registros = [
+            {"jogo": "Recente", "atualizado_em": "2026-12-22T20:00:00-03:00"},
+            {"jogo": "Antigo", "atualizado_em": "2026-12-01T10:00:00-03:00"},
+        ]
+        prioridades = {
+            "Troca1": 0,
+            "Leilao1": 1,
+            "Caixa1": 2,
+            "Desejo1": 3,
+        }
+        ordenados = coletor.ordenar_jogos_por_prioridade(
+            jogos, registros, prioridades=prioridades
+        )
+        self.assertEqual(
+            [j["nome"] for j in ordenados],
+            ["Troca1", "Leilao1", "Caixa1", "Desejo1", "Nunca", "Antigo", "Recente"],
+        )
+
 
 class TestComparadorUnificado(unittest.TestCase):
     def test_comparacao_unificada_filtra_tenho_e_favoritos_e_alerta_24h(self):
@@ -407,7 +453,8 @@ class TestNotificadorEmail(unittest.TestCase):
             self.assertIn("4,09 NL", corpo_html)
             self.assertIn("Ref. (R$ 1)", corpo_html)
             self.assertIn("Sem preço", corpo_html)
-            self.assertIn("1/2", corpo_html)
+            self.assertIn(">1<", corpo_html)
+            self.assertNotIn(">1/2<", corpo_html)
             self.assertIn("Jogo Sem Preco", corpo_html)
             self.assertLess(
                 corpo_html.index("Caixas Premiadas Nerdolada"),
@@ -449,6 +496,32 @@ class TestNotificadorEmail(unittest.TestCase):
     def test_pula_envio_quando_sem_alertas_e_somente_com_alertas(self):
         resumo = {"alertas_reais": [], "alertas_nerdoletas": [], "linhas": []}
         self.assertFalse(notificador.enviar_email_resumo(resumo, somente_com_alertas=True))
+
+    def test_secao_reais_limita_top_10_mantendo_total(self):
+        alertas = [
+            {
+                "jogo": f"Jogo {i:02d}",
+                "preco": 50.0 + i,
+                "loja": "Ludopedia",
+                "motivos": [f"-{50 - i}% vs mediana 90d (R$ 100.00)"],
+                "url": f"https://ex/{i}",
+            }
+            for i in range(15)
+        ]
+        resumo = {
+            "total_colecao": 10,
+            "filtrados_colecao": 0,
+            "alertas_reais": alertas,
+            "alertas_nerdoletas": [],
+            "linhas": [],
+        }
+        _, txt, corpo_html = notificador.montar_conteudo_email(resumo)
+        self.assertIn("Muito barato em Reais (15)", corpo_html)
+        self.assertIn("Top 10 maiores descontos", corpo_html)
+        self.assertIn("Jogo 00", corpo_html)
+        self.assertIn("Jogo 09", corpo_html)
+        self.assertNotIn("Jogo 10", corpo_html)
+        self.assertNotIn("Jogo 14", txt)
 
     def test_email_exibe_secao_lista_de_desejos(self):
         resumo = {
@@ -661,6 +734,87 @@ class TestCaixasPremiadas(unittest.TestCase):
             self.assertIn("VALE A PENA", corpo_html)
             self.assertIn("NÃO VALE", corpo_html)
             self.assertIn("Ruim Menor Metade", txt)
+
+    def test_retry_429_e_fallback_cache_caixas(self):
+        import requests
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            caixas_csv = tmp_path / "nerdolada_caixas.csv"
+            resumo_csv = tmp_path / "nerdolada_caixas_resumo.csv"
+
+            # Salva preço anterior de Got Five! para servir de fallback
+            with caixas_csv.open("w", encoding="utf-8", newline="") as f:
+                w = csv.DictWriter(f, fieldnames=nerdolada_caixas.CAMPOS_CAIXAS_CSV)
+                w.writeheader()
+                w.writerow(
+                    {
+                        "caixa": "Caixa Épica",
+                        "slug": "bronze",
+                        "preco_caixa_brl": "100.00",
+                        "jogo": "Got Five!",
+                        "preco_jogo_brl": "173.05",
+                        "loja": "Ludopedia",
+                        "url_jogo": "https://ludopedia/got-five",
+                        "abaixo_metade_caixa": "nao",
+                        "url_caixa": "https://nerdolada/bronze",
+                    }
+                )
+
+            resp_429 = mock.Mock()
+            resp_429.status_code = 429
+            resp_429.headers = {"Retry-After": "1"}
+            err_429 = requests.HTTPError("429 Too Many Requests", response=resp_429)
+
+            res_luthier = lojas.ResultadoMultiLoja(
+                jogo="Luthier",
+                amazon=lojas.OfertaLoja(
+                    loja="Ludopedia",
+                    preco=572.05,
+                    condicao="novo",
+                    titulo="Luthier",
+                    url="https://ludopedia/luthier",
+                ),
+            )
+
+            chamadas: dict[str, int] = {"Luthier": 0, "Got Five!": 0}
+
+            def _fake_consulta(sess, nome):
+                chamadas[nome] = chamadas.get(nome, 0) + 1
+                if nome == "Luthier" and chamadas[nome] == 1:
+                    raise err_429
+                if nome == "Luthier":
+                    return res_luthier
+                raise err_429
+
+            caixas = [
+                nerdolada_caixas.CaixaPremiada(
+                    nome="Caixa Épica",
+                    slug="bronze",
+                    url="https://nerdolada/bronze",
+                    preco_brl=100.0,
+                    jogos=["Luthier", "Got Five!", "Jogo Sem Nada"],
+                )
+            ]
+
+            with mock.patch.object(
+                nerdolada_caixas, "consultar_todas_lojas_jogo", side_effect=_fake_consulta
+            ), mock.patch.object(nerdolada_caixas.time, "sleep", return_value=None):
+                res = nerdolada_caixas.avaliar_caixas_premiadas(
+                    caixas,
+                    precos_map={},
+                    consultar_faltantes=True,
+                    caminho_csv=caixas_csv,
+                    caminho_resumo_csv=resumo_csv,
+                )
+
+            self.assertEqual(chamadas["Luthier"], 2)  # falhou 429 e recuperou no retry
+            self.assertEqual(chamadas["Got Five!"], 3)  # esgotou retries e caiu no fallback
+            self.assertEqual(res[0]["jogos_com_preco"], 2)
+            self.assertEqual(res[0]["jogos_sem_preco"], ["Jogo Sem Nada"])
+            precos = {j["jogo"]: j["preco_brl"] for j in res[0]["jogos_detalhe"]}
+            self.assertEqual(precos["Luthier"], 572.05)
+            self.assertEqual(precos["Got Five!"], 173.05)
 
 
 if __name__ == "__main__":

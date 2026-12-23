@@ -8,6 +8,8 @@ from comparador import (
 )
 from monitor_caixas.nerdolada_caixas import (
     CAMINHO_CAIXAS_CSV,
+    avaliar_caixas_premiadas,
+    coletar_caixas_premiadas,
     executar_analise_caixas,
     imprimir_resumo_caixas,
 )
@@ -43,6 +45,7 @@ def executar_tudo(
             )
         return {"caixas_premiadas": caixas}
 
+    caixas_coletadas = None
     if not so_comparar:
         nomes_desejos: list[str] = []
         if LUDOPEDIA_ACCESS_TOKEN:
@@ -61,10 +64,18 @@ def executar_tudo(
         trocas = executar_coleta_trocas()
         leiloes = executar_coleta_leiloes(incluir_encerrados=incluir_encerrados)
 
+        nomes_caixas: list[str] = []
+        if not sem_caixas:
+            try:
+                caixas_coletadas = coletar_caixas_premiadas()
+                nomes_caixas = [j for c in caixas_coletadas for j in c.jogos]
+            except Exception as exc:
+                print(f"[AVISO] Falha ao coletar caixas premiadas: {exc}")
+
+        nomes_trocas = [a.jogo for a in trocas]
+        nomes_leiloes = [l.jogo for l in leiloes]
         nomes_para_monitorar = (
-            [a.jogo for a in trocas]
-            + [l.jogo for l in leiloes]
-            + nomes_desejos
+            nomes_trocas + nomes_leiloes + nomes_caixas + nomes_desejos
         )
         jogos_lista, adicionados = sincronizar_jogos_py(
             nomes_para_monitorar, chaves_colecao=chaves_colecao
@@ -73,10 +84,19 @@ def executar_tudo(
             f"[JOGOS] {len(jogos_lista)} jogo(s) monitorado(s) ({adicionados} novo(s))."
         )
 
+        # Prioridade: 0=trocas, 1=leilões, 2=caixas, 3=desejos (demais: mais antigos primeiro)
+        prioridades: dict[str, int] = {}
+        for rank, grupo in enumerate(
+            (nomes_trocas, nomes_leiloes, nomes_caixas, nomes_desejos)
+        ):
+            for nome in grupo:
+                prioridades.setdefault(nome, rank)
+
         executar_monitoramento(
             horas_minimas=0.0 if forcar_precos else horas_cache,
             consultar_varejo=not apenas_ludopedia,
             max_workers=max_workers,
+            prioridades=prioridades,
         )
 
     resumo = gerar_comparacao_unificada(
@@ -88,7 +108,12 @@ def executar_tudo(
 
     if not sem_caixas and not so_comparar:
         try:
-            caixas = executar_analise_caixas(consultar_faltantes=True)
+            if caixas_coletadas is not None:
+                caixas = avaliar_caixas_premiadas(
+                    caixas_coletadas, consultar_faltantes=True
+                )
+            else:
+                caixas = executar_analise_caixas(consultar_faltantes=True)
             resumo["caixas_premiadas"] = caixas
             imprimir_resumo_caixas(caixas)
         except Exception as exc:

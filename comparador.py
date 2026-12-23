@@ -15,7 +15,7 @@ from monitor_lojas.config import (
     HORAS_LEILAO_ALERTA,
     LIMITE_PLACEHOLDER_NERDOLETAS,
 )
-from monitor_lojas.parser import normalizar_chave
+from monitor_lojas.parser import chave_canonica_jogo as normalizar_chave
 
 
 BASE_DIR: Path = Path(__file__).resolve().parent
@@ -331,7 +331,9 @@ def gerar_comparacao_unificada(
     filtra jogos da coleção ('Tenho' e 'Favoritos') e gera alertas de preço muito
     barato em Reais ou em Nerdoletas (trocas + leilões <= 24h).
     """
-    itens_col, chaves_tenho, chaves_favoritos = carregar_colecao_csv(caminho_colecao)
+    itens_col, chaves_tenho_raw, chaves_favoritos_raw = carregar_colecao_csv(caminho_colecao)
+    chaves_tenho = {normalizar_chave(c) for c in chaves_tenho_raw}
+    chaves_favoritos = {normalizar_chave(c) for c in chaves_favoritos_raw}
     chaves_desejos = {
         normalizar_chave(i["nome"])
         for i in itens_col

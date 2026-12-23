@@ -49,6 +49,7 @@ jobs:
           path: |
             monitor_lojas/saida/precos_lojas.csv
             monitor_lojas/saida/radartabuleiro_sitemap.json
+            monitor_caixas/saida/nerdolada_caixas.csv
           key: precos-lojas-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             precos-lojas-
