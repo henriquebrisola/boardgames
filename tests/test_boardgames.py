@@ -83,6 +83,13 @@ class TestLudopediaParser(unittest.TestCase):
         """
         self.assertIsNotNone(lp_parser.eh_anuncio_nao_base_pela_pagina(html_expansao))
 
+        html_batalha = """
+        <html><body><div id="produto-view">
+          <p>Batalha dos Deuses é um jogo onde você usa entidades, acessórios e expansões.</p>
+        </div></body></html>
+        """
+        self.assertIsNone(lp_parser.eh_anuncio_nao_base_pela_pagina(html_batalha))
+
 
 class TestMultiLojaExtractors(unittest.TestCase):
     def test_parse_radartabuleiro_html(self):
@@ -169,6 +176,141 @@ class TestMultiLojaExtractors(unittest.TestCase):
         self.assertEqual(amz.preco, 419.90)
         self.assertIsNone(ml)
         self.assertIsNone(outra)
+
+    def test_parse_quadradoaocubo_html(self):
+        html = """
+        <div>
+          <div class="q3-card q3-card--prevenda">
+            <a href="https://www.quadradoaocubo.com.br/cartas/moustache">
+              <div class="q3-card__title">Moustache</div>
+              <div class="q3-price"><span class="q3-price__now">R$ 109,00</span></div>
+            </a>
+          </div>
+          <div class="q3-card">
+            <a href="https://www.quadradoaocubo.com.br/cartas/moustache-promo">
+              <div class="q3-card__title">Moustache Promo</div>
+              <div class="q3-price"><span class="q3-price__now">R$ 29,00</span></div>
+            </a>
+          </div>
+          <div class="q3-card q3-card--esgotado">
+            <a href="https://www.quadradoaocubo.com.br/cartas/moustache-usado">
+              <div class="q3-card__title">Moustache</div>
+              <div class="q3-price"><span class="q3-price__now">R$ 50,00</span></div>
+            </a>
+          </div>
+        </div>
+        """
+        oferta = lojas.parse_quadradoaocubo_html(html, "moustache")
+        self.assertIsNotNone(oferta)
+        self.assertEqual(oferta.loja, "Quadrado ao Cubo")
+        self.assertEqual(oferta.preco, 109.00)
+        self.assertEqual(oferta.url, "https://www.quadradoaocubo.com.br/cartas/moustache")
+
+    def test_parse_mesadorudi_html(self):
+        html = """
+        <html><body>
+          <h1>Everdell</h1>
+          <p>média R$ 432,16</p>
+          <div class="caixa-amazon">
+            <div class="caixa-amazon-preco"><b>R$ 461,69</b><s>R$ 499,99</s></div>
+            <a href="/ir/20290?de=/everdell">Comprar na Amazon</a>
+          </div>
+          <table>
+            <tr class="melhor">
+              <td><div class="c-loja"><span class="loja-chip">Board Game Barato</span></div></td>
+              <td class="c-preco">R$ 404,99<small>no PIX · R$ 449,99 no cartão</small></td>
+              <td class="c-ir"><a href="/ir/36657?de=/everdell">Ir à loja</a></td>
+            </tr>
+            <tr>
+              <td><div class="c-loja"><span class="loja-chip">Mercado Livre</span></div></td>
+              <td class="c-preco">R$ 525,99</td>
+              <td class="c-ir"><a href="/ir/60862?de=/everdell">Ir à loja</a></td>
+            </tr>
+          </table>
+          <details>
+            <summary>Esgotados, usados e caixa amassada (1)</summary>
+            <table>
+              <tr>
+                <td><div class="c-loja"><span class="loja-chip">Loja Esgotada</span></div></td>
+                <td class="c-preco">R$ 299,00</td>
+                <td class="c-ir"><a href="/ir/999?de=/everdell">Ir à loja</a></td>
+              </tr>
+            </table>
+          </details>
+        </body></html>
+        """
+        amz, ml, outra, media = lojas.parse_mesadorudi_html(html, "https://mesadorudi.com.br/everdell")
+        self.assertIsNotNone(amz)
+        self.assertEqual(amz.preco, 461.69)
+        self.assertIsNotNone(ml)
+        self.assertEqual(ml.loja, "Mercado Livre")
+        self.assertEqual(ml.preco, 525.99)
+        self.assertEqual(ml.url, "https://mesadorudi.com.br/ir/60862?de=/everdell")
+        self.assertIsNotNone(outra)
+        self.assertEqual(outra.loja, "Board Game Barato")
+        self.assertEqual(outra.preco, 404.99)
+        self.assertEqual(media, 432.16)
+
+    def test_parse_ofertas_mercadolivre_api(self):
+        payload = {
+            "results": [
+                {
+                    "title": "Expansão Everdell: Spirecrest",
+                    "price": 199.90,
+                    "condition": "new",
+                    "permalink": "https://mercadolivre.com.br/exp",
+                },
+                {
+                    "title": "Jogo de Tabuleiro Everdell - Galápagos",
+                    "price": 459.90,
+                    "condition": "new",
+                    "permalink": "https://mercadolivre.com.br/base",
+                },
+            ]
+        }
+        oferta = lojas.parse_ofertas_mercadolivre_api(payload, "Everdell")
+        self.assertIsNotNone(oferta)
+        self.assertEqual(oferta.loja, "Mercado Livre")
+        self.assertEqual(oferta.preco, 459.90)
+        self.assertEqual(oferta.condicao, "novo")
+        self.assertEqual(oferta.url, "https://mercadolivre.com.br/base")
+
+    def test_consultar_todas_lojas_faz_fallback_em_429_ludopedia(self):
+        import requests
+
+        lojas.resetar_cooldown_ludopedia()
+        resp_429 = mock.Mock()
+        resp_429.status_code = 429
+        resp_429.headers = {"Retry-After": "10"}
+        err_429 = requests.HTTPError("429 Too Many Requests", response=resp_429)
+
+        oferta_q3 = lojas.OfertaLoja(
+            loja="Quadrado ao Cubo",
+            preco=109.0,
+            condicao="novo",
+            titulo="Moustache",
+            url="https://www.quadradoaocubo.com.br/cartas/moustache",
+        )
+        with mock.patch.object(lojas, "LUDOPEDIA_ACCESS_TOKEN", "fake"), \
+             mock.patch.object(lojas, "consultar_ludopedia_api", side_effect=err_429), \
+             mock.patch.object(lojas, "consultar_buscape", return_value=(None, None, None)), \
+             mock.patch.object(lojas, "consultar_quadradoaocubo", return_value=oferta_q3):
+            res = lojas.consultar_todas_lojas_jogo(requests.Session(), "moustache")
+        lojas.resetar_cooldown_ludopedia()
+
+        self.assertTrue(res.ludopedia_indisponivel)
+        self.assertIsNone(res.ludopedia)
+        self.assertIsNotNone(res.outras_lojas)
+        self.assertEqual(res.outras_lojas.loja, "Quadrado ao Cubo")
+        self.assertEqual(res.outras_lojas.preco, 109.0)
+
+    def test_aguardar_slot_ludopedia_sem_unbound_local(self):
+        lojas.resetar_cooldown_ludopedia()
+        with mock.patch.object(lojas, "LUDOPEDIA_MIN_INTERVAL_SEGUNDOS", 0.0), \
+             mock.patch.object(lojas.time, "sleep", return_value=None):
+            lojas._aguardar_slot_ludopedia()
+            lojas._aguardar_slot_ludopedia()
+        lojas.resetar_cooldown_ludopedia()
 
 
 class TestColecaoECache(unittest.TestCase):
@@ -458,6 +600,12 @@ class TestNotificadorEmail(unittest.TestCase):
                     },
                 ],
                 "caminho_saida": csv_path,
+                "total_jogos_monitorados": 100,
+                "total_jogos_com_preco": 60,
+                "desejos_avaliados": [
+                    {"jogo": "Scout", "tem_preco": True},
+                    {"jogo": "Desejo Sem Preco", "tem_preco": False},
+                ],
             }
 
             assunto, txt, corpo_html = notificador.montar_conteudo_email(resumo)
@@ -468,9 +616,13 @@ class TestNotificadorEmail(unittest.TestCase):
             self.assertIn("4,09 NL", corpo_html)
             self.assertIn("Ref. (R$ 1)", corpo_html)
             self.assertIn("Sem preço", corpo_html)
-            self.assertIn(">1<", corpo_html)
-            self.assertNotIn(">1/2<", corpo_html)
+            self.assertIn(">2<", corpo_html)
+            self.assertIn("Prioritários sem preço", corpo_html)
+            self.assertIn(">2/3<", corpo_html)
+            self.assertIn("Cobertura geral", corpo_html)
+            self.assertIn("60/100", corpo_html)
             self.assertIn("Jogo Sem Preco", corpo_html)
+            self.assertIn("Desejo Sem Preco", corpo_html)
             self.assertLess(
                 corpo_html.index("Caixas Premiadas Nerdolada"),
                 corpo_html.index("Muito barato em Nerdoletas"),
@@ -485,7 +637,7 @@ class TestNotificadorEmail(unittest.TestCase):
             )
             self.assertLess(
                 corpo_html.index("Muito barato em Reais"),
-                corpo_html.index("Jogos sem precificação"),
+                corpo_html.index("Prioritários sem preço"),
             )
 
             with mock.patch.dict(

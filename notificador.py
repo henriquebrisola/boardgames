@@ -112,11 +112,18 @@ def _render_secao_caixas_txt(caixas: list[dict]) -> list[str]:
 
 
 def _coletar_sem_preco(
-    linhas: list[dict], caixas: list[dict]
+    linhas: list[dict],
+    caixas: list[dict],
+    desejos_avaliados: Optional[list[dict]] = None,
 ) -> tuple[list[str], int]:
-    """Retorna (lista_ordenada_jogos_sem_preco, total_jogos_unicos_avaliados)."""
+    """
+    Retorna (lista_ordenada_jogos_sem_preco, total_jogos_unicos_prioritarios)
+    considerando apenas jogos em: caixa premiada, leilão (nerdoleta),
+    lista de desejos ou mercado de trocas.
+    """
     todos: dict[str, str] = {}
     sem_preco: dict[str, str] = {}
+    tem_preco: set[str] = set()
 
     for r in linhas:
         nome = str(r.get("jogo") or "").strip()
@@ -124,53 +131,121 @@ def _coletar_sem_preco(
             continue
         chave = chave_canonica_jogo(nome)
         todos.setdefault(chave, nome)
-        if not str(r.get("menor_preco_brl") or "").strip():
+        if str(r.get("menor_preco_brl") or "").strip():
+            tem_preco.add(chave)
+            sem_preco.pop(chave, None)
+        elif chave not in tem_preco:
             sem_preco.setdefault(chave, nome)
 
     for c in caixas:
         for j in c.get("jogos_detalhe") or []:
             nome = str(j.get("jogo") or "").strip()
             if nome:
-                todos.setdefault(chave_canonica_jogo(nome), nome)
+                chave = chave_canonica_jogo(nome)
+                todos.setdefault(chave, nome)
+                tem_preco.add(chave)
+                sem_preco.pop(chave, None)
         for nome_sp in c.get("jogos_sem_preco") or []:
             nome = str(nome_sp or "").strip()
             if nome:
                 chave = chave_canonica_jogo(nome)
                 todos.setdefault(chave, nome)
-                sem_preco.setdefault(chave, nome)
+                if chave not in tem_preco:
+                    sem_preco.setdefault(chave, nome)
+
+    for d in desejos_avaliados or []:
+        nome = str(d.get("jogo") or "").strip()
+        if not nome:
+            continue
+        chave = chave_canonica_jogo(nome)
+        todos.setdefault(chave, nome)
+        if d.get("tem_preco"):
+            tem_preco.add(chave)
+            sem_preco.pop(chave, None)
+        elif chave not in tem_preco:
+            sem_preco.setdefault(chave, nome)
 
     lista_sem_preco = sorted(sem_preco.values(), key=lambda s: s.lower())
     return lista_sem_preco, len(todos)
 
 
-def _render_secao_sem_preco_txt(jogos_sem_preco: list[str], total_jogos: int) -> list[str]:
+def _render_secao_sem_preco_txt(
+    jogos_sem_preco: list[str],
+    total_prioritarios: int,
+    total_com_preco: Optional[int] = None,
+    total_monitorados: Optional[int] = None,
+) -> list[str]:
     linhas = [
-        f"\n=== JOGOS SEM PRECIFICAÇÃO ({len(jogos_sem_preco)}/{total_jogos}) ==="
+        "\n=== RESUMO DE PRECIFICAÇÃO ===",
+        f"- Prioritários sem preço (caixa, leilão, desejos e trocas): "
+        f"{len(jogos_sem_preco)}/{total_prioritarios}",
     ]
+    if total_com_preco is not None and total_monitorados is not None:
+        linhas.append(
+            f"- Cobertura geral (com preço / listados): {total_com_preco}/{total_monitorados}"
+        )
     if jogos_sem_preco:
+        linhas.append("Sem preço (prioritários):")
         for nome in jogos_sem_preco:
-            linhas.append(f"- {nome}")
+            linhas.append(f"  - {nome}")
     else:
-        linhas.append("Todos os jogos avaliados possuem preço.")
+        linhas.append("Todos os jogos prioritários possuem preço.")
     return linhas
 
 
-def _render_secao_sem_preco_html(jogos_sem_preco: list[str], total_jogos: int) -> str:
+def _render_secao_sem_preco_html(
+    jogos_sem_preco: list[str],
+    total_prioritarios: int,
+    total_com_preco: Optional[int] = None,
+    total_monitorados: Optional[int] = None,
+) -> str:
+    tem_geral = total_com_preco is not None and total_monitorados is not None
+    largura = "50%" if tem_geral else "100%"
+
+    card_pri = (
+        f"<td width='{largura}' style='padding:12px 14px;background:#fef2f2;"
+        f"border:1px solid #fecaca;border-radius:8px;vertical-align:top;'>"
+        "<div style='font-size:10px;color:#991b1b;text-transform:uppercase;font-weight:700;'>"
+        "Prioritários sem preço</div>"
+        f"<div style='font-size:20px;font-weight:700;color:#7f1d1d;margin-top:3px;'>"
+        f"{len(jogos_sem_preco)}/{total_prioritarios}</div>"
+        "<div style='font-size:11px;color:#991b1b;margin-top:2px;'>"
+        "Caixa, leilão, desejos e trocas</div>"
+        "</td>"
+    )
+    card_geral = (
+        f"<td width='50%' style='padding:12px 14px;background:#f8fafc;"
+        f"border:1px solid #cbd5e1;border-radius:8px;vertical-align:top;'>"
+        "<div style='font-size:10px;color:#475569;text-transform:uppercase;font-weight:700;'>"
+        "Cobertura geral</div>"
+        f"<div style='font-size:20px;font-weight:700;color:#0f172a;margin-top:3px;'>"
+        f"{total_com_preco}/{total_monitorados}</div>"
+        "<div style='font-size:11px;color:#64748b;margin-top:2px;'>"
+        "Jogos com preço / listados para consulta</div>"
+        "</td>"
+        if tem_geral
+        else ""
+    )
+
     partes = [
         "<tr><td style='padding:16px 24px 8px;'>",
-        f"<h3 style='margin:0 0 8px;font-size:15px;color:#0f172a;'>"
-        f"Jogos sem precificação ({len(jogos_sem_preco)}/{total_jogos})</h3>",
+        "<table role='presentation' width='100%' cellpadding='0' cellspacing='6' style='margin:0 -6px;'><tr>",
+        card_pri,
+        card_geral,
+        "</tr></table>",
     ]
     if jogos_sem_preco:
         itens_html = " &bull; ".join(_esc(nome) for nome in jogos_sem_preco)
         partes.append(
-            f"<div style='padding:10px 12px;background:#f8fafc;border:1px solid #e2e8f0;"
-            f"border-radius:8px;font-size:12px;color:#475569;line-height:1.6;'>{itens_html}</div>"
+            "<div style='margin-top:8px;padding:10px 12px;background:#f8fafc;"
+            "border:1px solid #e2e8f0;border-radius:8px;font-size:12px;color:#475569;line-height:1.6;'>"
+            f"<strong style='color:#0f172a;'>Sem preço (caixa, leilão, desejos ou trocas):</strong> "
+            f"{itens_html}</div>"
         )
     else:
         partes.append(
-            "<p style='margin:0;font-size:13px;color:#64748b;'>"
-            "Todos os jogos avaliados possuem preço.</p>"
+            "<div style='margin-top:8px;font-size:12px;color:#64748b;'>"
+            "Todos os jogos em caixa, leilão, desejos ou trocas possuem preço.</div>"
         )
     partes.append("</td></tr>")
     return "\n".join(partes)
@@ -315,7 +390,12 @@ def montar_conteudo_email(resumo: dict) -> tuple[str, str, str]:
     oportunidades_desejos = list(resumo.get("oportunidades_desejos") or [])
     caixas_premiadas = list(resumo.get("caixas_premiadas") or [])
     linhas = resumo.get("linhas") or []
-    jogos_sem_preco, total_jogos_avaliados = _coletar_sem_preco(linhas, caixas_premiadas)
+    desejos_avaliados = list(resumo.get("desejos_avaliados") or [])
+    jogos_sem_preco, total_jogos_avaliados = _coletar_sem_preco(
+        linhas, caixas_premiadas, desejos_avaliados=desejos_avaliados
+    )
+    total_monitorados = resumo.get("total_jogos_monitorados")
+    total_com_preco = resumo.get("total_jogos_com_preco")
     total_alertas = len(alertas_reais) + len(alertas_nl)
     data_str = datetime.now().strftime("%d/%m/%Y")
     ref_nl = resumo.get("mediana_brl_nl")
@@ -438,7 +518,14 @@ def montar_conteudo_email(resumo: dict) -> tuple[str, str, str]:
     else:
         partes_txt.append("Nenhum jogo muito barato em R$ hoje.")
 
-    partes_txt.extend(_render_secao_sem_preco_txt(jogos_sem_preco, total_jogos_avaliados))
+    partes_txt.extend(
+        _render_secao_sem_preco_txt(
+            jogos_sem_preco,
+            total_jogos_avaliados,
+            total_com_preco=total_com_preco,
+            total_monitorados=total_monitorados,
+        )
+    )
 
     partes_txt.append(f"\n=== CSV ANEXO: comparacao_unificada.csv ({len(linhas)} itens) ===")
     corpo_txt = "\n".join(partes_txt)
@@ -756,8 +843,15 @@ def montar_conteudo_email(resumo: dict) -> tuple[str, str, str]:
         )
     html_parts.append("</td></tr>")
 
-    # 5º (final): Jogos sem precificação
-    html_parts.append(_render_secao_sem_preco_html(jogos_sem_preco, total_jogos_avaliados))
+    # 5º (final): Cards de precificação e lista de prioritários sem preço
+    html_parts.append(
+        _render_secao_sem_preco_html(
+            jogos_sem_preco,
+            total_jogos_avaliados,
+            total_com_preco=total_com_preco,
+            total_monitorados=total_monitorados,
+        )
+    )
 
     # Rodapé
     html_parts.append(

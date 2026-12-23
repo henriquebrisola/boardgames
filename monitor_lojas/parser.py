@@ -223,18 +223,27 @@ def eh_anuncio_nao_base_pela_pagina(html_anuncio: str) -> Optional[str]:
     )
     texto = normalizar_chave(container.get_text(" ", strip=True))
 
+    # Apenas frases inequívocas no corpo da página (palavras isoladas como "acessório"
+    # ou "expansão" aparecem na descrição oficial de vários jogos base, ex.: Batalha dos Deuses).
     indicadores_pagina = (
-        "expansao",
-        "expansão",
         "promo pack",
-        "promocional",
-        "acessorio",
-        "acessório",
         "e necessario para jogar",
         "é necessário para jogar",
         "requer o jogo base",
+        "necessita do jogo base",
+        "precisa do jogo base",
         "nao acompanha o jogo",
         "não acompanha o jogo",
+        "nao inclui o jogo",
+        "não inclui o jogo",
+        "nao e o jogo base",
+        "não é o jogo base",
+        "apenas a expansao",
+        "apenas a expansão",
+        "somente a expansao",
+        "somente a expansão",
+        "trata-se de uma expansao",
+        "trata-se de uma expansão",
     )
     for termo in indicadores_pagina:
         if contem_termo(texto, termo):

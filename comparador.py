@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Optional
 
 from colecao.ludopedia_colecao import CAMINHO_COLECAO_CSV, carregar_colecao_csv
+from monitor_lojas import jogos as jogos_mod
 from monitor_nerdopedia.nerdolada_jogos import (
     CAMINHO_CATALOGO_CSV as CAMINHO_MEDIAS_LEILAO_CSV,
     carregar_medias_leilao_csv,
@@ -599,6 +600,34 @@ def gerar_comparacao_unificada(
         )
     )
 
+    # Todos os jogos da Lista de Desejos (fora de Tenho/Favoritos), com ou sem preço
+    desejos_avaliados: list[dict] = []
+    vistos_desejos: set[str] = set()
+    for i in itens_col:
+        if i.get("desejo", "").lower() != "sim":
+            continue
+        nome_d = (i.get("nome") or "").strip()
+        chave_d = normalizar_chave(nome_d)
+        if not chave_d or chave_d in vistos_desejos:
+            continue
+        if not incluir_colecao and chave_d in chaves_colecao:
+            continue
+        vistos_desejos.add(chave_d)
+        desejos_avaliados.append(
+            {"jogo": nome_d, "tem_preco": chave_d in precos_map}
+        )
+
+    # Cobertura geral de todos os jogos listados para consulta
+    importlib.invalidate_caches()
+    importlib.reload(jogos_mod)
+    chaves_monitorados = {
+        normalizar_chave(j["nome"]) for j in jogos_mod.JOGOS if j.get("nome")
+    }
+    total_jogos_monitorados = len(chaves_monitorados)
+    total_jogos_com_preco = sum(
+        1 for ck in chaves_monitorados if ck in precos_map
+    )
+
     return {
         "linhas": csv_rows,
         "filtrados_colecao": filtrados_colecao,
@@ -606,6 +635,9 @@ def gerar_comparacao_unificada(
         "total_favoritos": len(chaves_favoritos),
         "total_desejos": len(chaves_desejos),
         "total_colecao": len(chaves_colecao),
+        "total_jogos_monitorados": total_jogos_monitorados,
+        "total_jogos_com_preco": total_jogos_com_preco,
+        "desejos_avaliados": desejos_avaliados,
         "mediana_brl_nl": mediana_brl_nl,
         "fonte_referencia_nl": fonte_referencia_nl,
         "mediana_brl_nl_leiloes": mediana_brl_nl_leiloes,

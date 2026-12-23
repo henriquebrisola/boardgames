@@ -1,5 +1,7 @@
 import json
 import re
+import threading
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -13,8 +15,10 @@ try:
     from .config import (
         APENAS_VENDA_DIRETA,
         CAMINHO_SITEMAP_CACHE,
+        CAMINHO_SITEMAP_MESADORUDI_CACHE,
         HEADERS,
         LUDOPEDIA_ACCESS_TOKEN,
+        MELI_ACCESS_TOKEN,
         ORDENACAO_LOJA,
     )
     from .parser import (
@@ -31,8 +35,10 @@ except ImportError:
     from config import (
         APENAS_VENDA_DIRETA,
         CAMINHO_SITEMAP_CACHE,
+        CAMINHO_SITEMAP_MESADORUDI_CACHE,
         HEADERS,
         LUDOPEDIA_ACCESS_TOKEN,
+        MELI_ACCESS_TOKEN,
         ORDENACAO_LOJA,
     )
     from parser import (
@@ -49,7 +55,11 @@ except ImportError:
 
 URL_LUDOPEDIA_API_ANUNCIOS = "https://ludopedia.com.br/api/v1/anuncios"
 URL_RADARTABULEIRO_SITEMAP = "https://www.radartabuleiro.com.br/sitemap.xml"
+URL_MESADORUDI_SITEMAP = "https://mesadorudi.com.br/sitemap.xml"
+URL_MELI_API_SEARCH = "https://api.mercadolibre.com/sites/MLB/search"
+MELI_CATEGORY_BOARDGAMES = "MLB432988"  # Jogos de Tabuleiro e Cartas
 URL_BUSCAPE_BUSCA = "https://www.buscape.com.br/search"
+URL_QUADRADOAOCUBO_BUSCA = "https://www.quadradoaocubo.com.br/loja/busca.php"
 
 CATEGORIAS_BUSCAPE_IGNORADAS = (
     "/suplementos/",
@@ -147,6 +157,7 @@ class ResultadoMultiLoja:
     outras_lojas: Optional[OfertaLoja] = None
     mediana_90d_brl: Optional[float] = None
     menor_historico_brl: Optional[float] = None
+    ludopedia_indisponivel: bool = False
 
     def todas_ofertas_loja(self) -> list[OfertaLoja]:
         lista: list[OfertaLoja] = []
@@ -190,6 +201,78 @@ def _encontrar_id_jogo_exato(payload: dict, nome_jogo: str) -> Optional[int]:
     return None
 
 
+# Controle global de taxa e cooldown para a API da Ludopedia (evita tempestade de 429)
+LUDOPEDIA_MIN_INTERVAL_SEGUNDOS: float = 0.65
+LUDOPEDIA_COOLDOWN_PADRAO_SEGUNDOS: float = 30.0
+_ludopedia_lock = threading.Lock()
+_ludopedia_proximo_slot: float = 0.0
+_ludopedia_bloqueado_ate: float = 0.0
+
+
+def resetar_cooldown_ludopedia() -> None:
+    """Limpa o estado de rate limit/cooldown da Ludopedia (útil em testes)."""
+    global _ludopedia_proximo_slot, _ludopedia_bloqueado_ate
+    with _ludopedia_lock:
+        _ludopedia_proximo_slot = 0.0
+        _ludopedia_bloqueado_ate = 0.0
+
+
+def _ludopedia_em_cooldown() -> bool:
+    with _ludopedia_lock:
+        return time.monotonic() < _ludopedia_bloqueado_ate
+
+
+def _registrar_cooldown_ludopedia(resp: Optional[requests.Response] = None) -> float:
+    global _ludopedia_bloqueado_ate
+    espera = LUDOPEDIA_COOLDOWN_PADRAO_SEGUNDOS
+    if resp is not None and getattr(resp, "headers", None):
+        ra = str(resp.headers.get("Retry-After") or "").strip()
+        if ra.isdigit():
+            espera = float(max(5, min(int(ra), 60)))
+    with _ludopedia_lock:
+        novo_limite = time.monotonic() + espera
+        if novo_limite > _ludopedia_bloqueado_ate:
+            _ludopedia_bloqueado_ate = novo_limite
+            print(
+                f"[RATE LIMIT] Ludopedia retornou HTTP 429; pausando consultas à API por "
+                f"{espera:.0f}s e usando lojas de fallback."
+            )
+    return espera
+
+
+def _aguardar_slot_ludopedia() -> None:
+    global _ludopedia_proximo_slot
+    with _ludopedia_lock:
+        agora = time.monotonic()
+        alvo = max(agora, _ludopedia_proximo_slot)
+        _ludopedia_proximo_slot = alvo + LUDOPEDIA_MIN_INTERVAL_SEGUNDOS
+    espera = alvo - agora
+    if espera > 0:
+        time.sleep(espera)
+
+
+def _get_ludopedia_com_retry(
+    session: requests.Session,
+    params: dict,
+    headers: dict,
+    max_tentativas: int = 2,
+) -> requests.Response:
+    for tentativa in range(1, max_tentativas + 1):
+        _aguardar_slot_ludopedia()
+        resp = session.get(URL_LUDOPEDIA_API_ANUNCIOS, params=params, headers=headers, timeout=20)
+        if resp.status_code == 429:
+            if tentativa < max_tentativas:
+                ra = str(resp.headers.get("Retry-After") or "").strip()
+                espera = float(max(2, min(int(ra), 10))) if ra.isdigit() else 2.5 * tentativa
+                time.sleep(espera)
+                continue
+            _registrar_cooldown_ludopedia(resp)
+            resp.raise_for_status()
+        resp.raise_for_status()
+        return resp
+    raise RuntimeError("Falha inesperada ao consultar API da Ludopedia")
+
+
 def consultar_ludopedia_api(
     session: requests.Session,
     nome_jogo: str,
@@ -215,8 +298,7 @@ def consultar_ludopedia_api(
     if APENAS_VENDA_DIRETA:
         params["tp_anuncio"] = "V"
 
-    resp = session.get(URL_LUDOPEDIA_API_ANUNCIOS, params=params, headers=headers, timeout=20)
-    resp.raise_for_status()
+    resp = _get_ludopedia_com_retry(session, params, headers)
     payload = resp.json()
     url_fallback = f"https://ludopedia.com.br/loja/bg?q={nome_busca}&o={ORDENACAO_LOJA}"
     ofertas = parse_ofertas_api(payload, nome_busca, url_fallback, debug=debug)
@@ -227,10 +309,7 @@ def consultar_ludopedia_api(
             if debug:
                 print(f"[AGRUPADO API] {nome_jogo}: filtrando por id_jogo={id_jogo}")
             params["id_jogo"] = id_jogo
-            resp2 = session.get(
-                URL_LUDOPEDIA_API_ANUNCIOS, params=params, headers=headers, timeout=20
-            )
-            resp2.raise_for_status()
+            resp2 = _get_ludopedia_com_retry(session, params, headers)
             ofertas = parse_ofertas_api(resp2.json(), nome_busca, url_fallback, debug=debug)
 
     if not ofertas:
@@ -565,43 +644,426 @@ def consultar_buscape(
         return None, None, None
 
 
+def parse_quadradoaocubo_html(
+    html: str, nome_jogo: str, url_busca: str = URL_QUADRADOAOCUBO_BUSCA
+) -> Optional[OfertaLoja]:
+    """Extrai a menor oferta válida de jogo base na loja Quadrado ao Cubo."""
+    soup = BeautifulSoup(html, "html.parser")
+    melhor: Optional[OfertaLoja] = None
+    nome_busca = nome_canonico_jogo(nome_jogo)
+
+    for card in soup.select(".q3-card"):
+        classes = " ".join(card.get("class") or []).lower()
+        texto_card = normalizar_texto(card.get_text(" ", strip=True))
+        texto_norm = normalizar_chave(texto_card)
+        if any(
+            k in classes or k in texto_norm
+            for k in ("esgotado", "indisponivel", "avise me", "avise-me")
+        ):
+            continue
+
+        el_tit = card.select_one(".q3-card__title, h2, h3")
+        titulo = normalizar_texto(el_tit.get_text(" ", strip=True)) if el_tit else ""
+        if not titulo:
+            continue
+
+        if (
+            motivo_rejeicao_jogo_base(nome_jogo, titulo, "") is not None
+            and motivo_rejeicao_jogo_base(nome_busca, titulo, "") is not None
+        ):
+            continue
+
+        el_preco = card.select_one(".q3-price__now, .q3-price")
+        preco_raw = el_preco.get_text(" ", strip=True) if el_preco else texto_card
+        preco = parse_preco_brl(preco_raw)
+        if preco is None or preco <= 0:
+            continue
+
+        el_link = card.find("a", href=True)
+        href = (el_link.get("href") or "").strip() if el_link else ""
+        url_final = urljoin(url_busca, href) if href else url_busca
+
+        cand = OfertaLoja(
+            loja="Quadrado ao Cubo",
+            preco=preco,
+            condicao="novo",
+            titulo=titulo,
+            url=url_final,
+        )
+        if melhor is None or cand.preco < melhor.preco:
+            melhor = cand
+
+    return melhor
+
+
+def consultar_quadradoaocubo(
+    session: requests.Session, nome_jogo: str
+) -> Optional[OfertaLoja]:
+    try:
+        termo = nome_canonico_jogo(nome_jogo)
+        resp = session.get(
+            URL_QUADRADOAOCUBO_BUSCA,
+            params={"palavra_busca": termo},
+            headers=HEADERS,
+            timeout=20,
+        )
+        if resp.status_code != 200:
+            return None
+        return parse_quadradoaocubo_html(resp.text, nome_jogo, resp.url)
+    except requests.RequestException:
+        return None
+
+
+def carregar_sitemap_mesadorudi(
+    session: Optional[requests.Session] = None,
+    cache_path: Path = CAMINHO_SITEMAP_MESADORUDI_CACHE,
+    horas_cache: float = 24.0,
+) -> dict[str, str]:
+    """Carrega mapa {slug: url_completa} de jogos base do Mesa do Rudi com cache em disco."""
+    if cache_path.exists() and horas_cache > 0:
+        try:
+            dados = json.loads(cache_path.read_text(encoding="utf-8"))
+            dt_str = dados.get("atualizado_em") or ""
+            dt = datetime.fromisoformat(dt_str) if dt_str else None
+            if dt is not None:
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                if datetime.now(timezone.utc) - dt.astimezone(timezone.utc) <= timedelta(
+                    hours=horas_cache
+                ):
+                    slugs = dados.get("slugs") or {}
+                    if isinstance(slugs, dict) and slugs:
+                        return slugs
+        except (ValueError, OSError, json.JSONDecodeError):
+            pass
+
+    sess = session or requests.Session()
+    try:
+        resp = sess.get(URL_MESADORUDI_SITEMAP, headers=HEADERS, timeout=25)
+        resp.raise_for_status()
+    except requests.RequestException:
+        return {}
+
+    slugs: dict[str, str] = {}
+    for url in re.findall(r"<loc>(https://mesadorudi\.com\.br/[^<]+)</loc>", resp.text):
+        path = url.replace("https://mesadorudi.com.br/", "").strip("/")
+        if not path or "/" in path:
+            continue
+        slugs[path.lower()] = url
+
+    if slugs:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        cache_path.write_text(
+            json.dumps(
+                {
+                    "atualizado_em": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                    "slugs": slugs,
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+    return slugs
+
+
+def resolver_slug_mesadorudi(nome_jogo: str, slug_map: dict[str, str]) -> Optional[str]:
+    if not slug_map:
+        return None
+    candidatos_nome = [nome_jogo, nome_canonico_jogo(nome_jogo)]
+    for cand in candidatos_nome:
+        slug = re.sub(r"[^a-z0-9]+", "-", normalizar_chave(cand)).strip("-")
+        if slug in slug_map:
+            return slug_map[slug]
+        sem_edicao = re.sub(
+            r"-(?:2a|segunda|1a|primeira|edicao|revisada|deluxe|edition).*$",
+            "",
+            slug,
+        ).strip("-")
+        if sem_edicao and sem_edicao in slug_map:
+            return slug_map[sem_edicao]
+    return None
+
+
+def parse_mesadorudi_html(
+    html: str, url_jogo: str
+) -> tuple[Optional[OfertaLoja], Optional[OfertaLoja], Optional[OfertaLoja], Optional[float]]:
+    """
+    Extrai do Mesa do Rudi:
+      - oferta Amazon (bloco .caixa-amazon e tabela)
+      - oferta Mercado Livre (tabela de lojas)
+      - menor oferta em outras lojas especializadas
+      - média histórica em R$ (se presente)
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    h1 = soup.find("h1")
+    titulo_jogo = normalizar_texto(h1.get_text(" ", strip=True)) if h1 else url_jogo
+
+    oferta_amz: Optional[OfertaLoja] = None
+    oferta_ml: Optional[OfertaLoja] = None
+    outra_loja: Optional[OfertaLoja] = None
+
+    # Bloco dedicado da Amazon
+    caixa_amz = soup.select_one(".caixa-amazon")
+    if caixa_amz:
+        el_preco = caixa_amz.select_one(".caixa-amazon-preco b, .caixa-amazon-preco")
+        preco = parse_preco_brl(el_preco.get_text(" ", strip=True)) if el_preco else None
+        if preco and preco > 0:
+            a_amz = caixa_amz.find("a", href=True)
+            url_amz = urljoin(url_jogo, a_amz["href"]) if a_amz else url_jogo
+            oferta_amz = OfertaLoja(
+                loja="Amazon",
+                preco=preco,
+                condicao="novo",
+                titulo=titulo_jogo,
+                url=url_amz,
+            )
+
+    # Tabela de lojas disponíveis (ignora tabelas dentro de <details> como "Esgotados, usados e caixa amassada")
+    for tbl in soup.select("table"):
+        if tbl.find_parent("details") is not None:
+            continue
+        prev = tbl.find_previous(["h2", "h3", "summary"])
+        prev_txt = normalizar_chave(prev.get_text(" ", strip=True)) if prev else ""
+        if any(k in prev_txt for k in ("esgotad", "indisponiv", "amassad")):
+            continue
+
+        for tr in tbl.select("tr"):
+            chip = tr.select_one(".loja-chip")
+            if not chip:
+                continue
+            nome_loja = normalizar_texto(chip.get_text(" ", strip=True))
+            if not nome_loja:
+                continue
+
+            td_preco = tr.select_one("td.c-preco")
+            if not td_preco:
+                continue
+            # Pega o primeiro preço (PIX / preço principal) antes do <small> de cartão
+            m_preco = re.search(r"R\$\s*[\d.,]+", td_preco.get_text(" ", strip=True))
+            preco = parse_preco_brl(m_preco.group(0)) if m_preco else None
+            if preco is None or preco <= 0:
+                continue
+
+            link_ir = tr.select_one("td.c-ir a[href]") or tr.find("a", href=True)
+            url_oferta = urljoin(url_jogo, link_ir["href"]) if link_ir else url_jogo
+            cand = OfertaLoja(
+                loja=nome_loja,
+                preco=preco,
+                condicao="novo",
+                titulo=titulo_jogo,
+                url=url_oferta,
+            )
+
+            loja_norm = normalizar_chave(nome_loja)
+            if "mercado livre" in loja_norm or "mercadolivre" in loja_norm:
+                if oferta_ml is None or cand.preco < oferta_ml.preco:
+                    oferta_ml = cand
+            elif "amazon" in loja_norm:
+                if oferta_amz is None or cand.preco < oferta_amz.preco:
+                    oferta_amz = cand
+            else:
+                if outra_loja is None or cand.preco < outra_loja.preco:
+                    outra_loja = cand
+
+    texto_pagina = normalizar_texto(soup.get_text(" ", strip=True))
+    m_med = re.search(r"m[eé]dia\s+(R\$\s*[\d.,]+)", texto_pagina, re.IGNORECASE)
+    media_hist = parse_preco_brl(m_med.group(1)) if m_med else None
+
+    return oferta_amz, oferta_ml, outra_loja, media_hist
+
+
+def consultar_mesadorudi(
+    session: requests.Session,
+    nome_jogo: str,
+    slug_map: dict[str, str],
+) -> tuple[Optional[OfertaLoja], Optional[OfertaLoja], Optional[OfertaLoja], Optional[float]]:
+    url_jogo = resolver_slug_mesadorudi(nome_jogo, slug_map)
+    if not url_jogo:
+        return None, None, None, None
+    try:
+        resp = session.get(url_jogo, headers=HEADERS, timeout=20)
+        if resp.status_code != 200:
+            return None, None, None, None
+        return parse_mesadorudi_html(resp.text, url_jogo)
+    except requests.RequestException:
+        return None, None, None, None
+
+
+def parse_ofertas_mercadolivre_api(
+    payload: dict, nome_jogo: str
+) -> Optional[OfertaLoja]:
+    """Extrai a menor oferta válida de jogo base do JSON de /sites/MLB/search."""
+    melhor: Optional[OfertaLoja] = None
+    nome_busca = nome_canonico_jogo(nome_jogo)
+
+    for item in payload.get("results") or []:
+        if not isinstance(item, dict):
+            continue
+        titulo = normalizar_texto(str(item.get("title") or ""))
+        if not titulo:
+            continue
+        if (
+            motivo_rejeicao_jogo_base(nome_jogo, titulo, "") is not None
+            and motivo_rejeicao_jogo_base(nome_busca, titulo, "") is not None
+        ):
+            continue
+        try:
+            preco = float(item.get("price") or 0)
+        except (TypeError, ValueError):
+            continue
+        if preco <= 0:
+            continue
+
+        cond_raw = str(item.get("condition") or "").lower()
+        condicao = "novo" if cond_raw == "new" else ("usado" if cond_raw == "used" else "nao_informado")
+        url_item = str(item.get("permalink") or "").strip()
+        cand = OfertaLoja(
+            loja="Mercado Livre",
+            preco=preco,
+            condicao=condicao,
+            titulo=titulo,
+            url=url_item,
+        )
+        if melhor is None or cand.preco < melhor.preco:
+            melhor = cand
+
+    return melhor
+
+
+def consultar_mercadolivre_api(
+    session: requests.Session,
+    nome_jogo: str,
+    access_token: Optional[str] = None,
+) -> Optional[OfertaLoja]:
+    """Consulta a API oficial do Mercado Livre (requer MELI_ACCESS_TOKEN OAuth)."""
+    token = (access_token or MELI_ACCESS_TOKEN or "").strip()
+    if not token:
+        return None
+    try:
+        termo = nome_canonico_jogo(nome_jogo)
+        resp = session.get(
+            URL_MELI_API_SEARCH,
+            params={
+                "q": termo,
+                "category": MELI_CATEGORY_BOARDGAMES,
+                "sort": "price_asc",
+                "limit": 20,
+            },
+            headers={**HEADERS, "Authorization": f"Bearer {token}"},
+            timeout=20,
+        )
+        if resp.status_code != 200:
+            return None
+        return parse_ofertas_mercadolivre_api(resp.json(), nome_jogo)
+    except (requests.RequestException, ValueError):
+        return None
+
+
 def consultar_todas_lojas_jogo(
     session: requests.Session,
     nome_jogo: str,
     slug_map_rt: Optional[dict[str, str]] = None,
+    slug_map_mr: Optional[dict[str, str]] = None,
     validar_pagina_ludopedia: bool = True,
     consultar_varejo: bool = True,
 ) -> ResultadoMultiLoja:
-    """Consulta Ludopedia (API), RadarTabuleiro (ML + lojas especializadas) e Buscapé (Amazon + varejo)."""
+    """
+    Consulta Ludopedia (API), RadarTabuleiro (ML + lojas), Mesa do Rudi (ML + Amazon + lojas),
+    API oficial do Mercado Livre (se MELI_ACCESS_TOKEN estiver configurado),
+    Buscapé e Quadrado ao Cubo.
+    Cada fonte é isolada para que uma falha (ex.: HTTP 429 na Ludopedia) nunca impeça
+    o fallback pelas demais lojas.
+    """
     res = ResultadoMultiLoja(jogo=nome_jogo)
 
     if LUDOPEDIA_ACCESS_TOKEN:
-        res.ludopedia = consultar_ludopedia_api(
-            session,
-            nome_jogo,
-            validar_pagina=validar_pagina_ludopedia,
-            debug=True,
-        )
+        if _ludopedia_em_cooldown():
+            res.ludopedia_indisponivel = True
+        else:
+            try:
+                res.ludopedia = consultar_ludopedia_api(
+                    session,
+                    nome_jogo,
+                    validar_pagina=validar_pagina_ludopedia,
+                    debug=True,
+                )
+            except Exception as exc:
+                res.ludopedia_indisponivel = True
+                resp_exc = getattr(exc, "response", None)
+                if resp_exc is not None and getattr(resp_exc, "status_code", None) == 429:
+                    _registrar_cooldown_ludopedia(resp_exc)
+                else:
+                    print(f"[{nome_jogo}] Fallback sem Ludopedia: {exc}")
 
     if consultar_varejo:
         if slug_map_rt:
-            ml_rt, outra_rt, mediana_90d, menor_hist = consultar_radartabuleiro(
-                session, nome_jogo, slug_map_rt
-            )
-            res.mercadolivre = ml_rt
-            res.outras_lojas = outra_rt
-            res.mediana_90d_brl = mediana_90d
-            res.menor_historico_brl = menor_hist
+            try:
+                ml_rt, outra_rt, mediana_90d, menor_hist = consultar_radartabuleiro(
+                    session, nome_jogo, slug_map_rt
+                )
+                res.mercadolivre = ml_rt
+                res.outras_lojas = outra_rt
+                res.mediana_90d_brl = mediana_90d
+                res.menor_historico_brl = menor_hist
+            except Exception as exc:
+                print(f"[{nome_jogo}] Aviso RadarTabuleiro: {exc}")
 
-        amz_bp, ml_bp, outra_bp = consultar_buscape(session, nome_jogo)
-        res.amazon = amz_bp
-        if ml_bp is not None and (
-            res.mercadolivre is None or ml_bp.preco < res.mercadolivre.preco
-        ):
-            res.mercadolivre = ml_bp
-        if outra_bp is not None and (
-            res.outras_lojas is None or outra_bp.preco < res.outras_lojas.preco
-        ):
-            res.outras_lojas = outra_bp
+        if slug_map_mr:
+            try:
+                amz_mr, ml_mr, outra_mr, media_mr = consultar_mesadorudi(
+                    session, nome_jogo, slug_map_mr
+                )
+                if amz_mr is not None and (
+                    res.amazon is None or amz_mr.preco < res.amazon.preco
+                ):
+                    res.amazon = amz_mr
+                if ml_mr is not None and (
+                    res.mercadolivre is None or ml_mr.preco < res.mercadolivre.preco
+                ):
+                    res.mercadolivre = ml_mr
+                if outra_mr is not None and (
+                    res.outras_lojas is None or outra_mr.preco < res.outras_lojas.preco
+                ):
+                    res.outras_lojas = outra_mr
+                if res.mediana_90d_brl is None and media_mr is not None:
+                    res.mediana_90d_brl = media_mr
+            except Exception as exc:
+                print(f"[{nome_jogo}] Aviso Mesa do Rudi: {exc}")
+
+        if MELI_ACCESS_TOKEN:
+            try:
+                ml_api = consultar_mercadolivre_api(session, nome_jogo)
+                if ml_api is not None and (
+                    res.mercadolivre is None or ml_api.preco < res.mercadolivre.preco
+                ):
+                    res.mercadolivre = ml_api
+            except Exception as exc:
+                print(f"[{nome_jogo}] Aviso API Mercado Livre: {exc}")
+
+        try:
+            amz_bp, ml_bp, outra_bp = consultar_buscape(session, nome_jogo)
+            if amz_bp is not None and (
+                res.amazon is None or amz_bp.preco < res.amazon.preco
+            ):
+                res.amazon = amz_bp
+            if ml_bp is not None and (
+                res.mercadolivre is None or ml_bp.preco < res.mercadolivre.preco
+            ):
+                res.mercadolivre = ml_bp
+            if outra_bp is not None and (
+                res.outras_lojas is None or outra_bp.preco < res.outras_lojas.preco
+            ):
+                res.outras_lojas = outra_bp
+        except Exception as exc:
+            print(f"[{nome_jogo}] Aviso Buscapé: {exc}")
+
+        try:
+            outra_q3 = consultar_quadradoaocubo(session, nome_jogo)
+            if outra_q3 is not None and (
+                res.outras_lojas is None or outra_q3.preco < res.outras_lojas.preco
+            ):
+                res.outras_lojas = outra_q3
+        except Exception as exc:
+            print(f"[{nome_jogo}] Aviso Quadrado ao Cubo: {exc}")
 
     return res

@@ -25,6 +25,7 @@ try:
     from .jogos import ItemJogo
     from .lojas import (
         ResultadoMultiLoja,
+        carregar_sitemap_mesadorudi,
         carregar_sitemap_radartabuleiro,
         consultar_todas_lojas_jogo,
     )
@@ -52,6 +53,7 @@ except ImportError:
     from jogos import ItemJogo
     from lojas import (
         ResultadoMultiLoja,
+        carregar_sitemap_mesadorudi,
         carregar_sitemap_radartabuleiro,
         consultar_todas_lojas_jogo,
     )
@@ -231,7 +233,8 @@ def filtrar_jogos_para_atualizar(
     ultima_atualizacao_por_jogo: dict[str, datetime] = {}
     for row in registros_existentes:
         chave = normalizar_chave(row.get("jogo") or "")
-        if not chave:
+        preco_val = _preco_para_ordenacao(row.get("preco"))
+        if not chave or preco_val <= 0:
             continue
         dt_utc = _parse_data_atualizacao(row.get("atualizado_em"))
         if dt_utc is None:
@@ -352,14 +355,19 @@ def buscar_ofertas_multi_loja_api(
     validar_anuncio: bool = True,
     consultar_varejo: bool = True,
     max_workers: int = MAX_WORKERS,
+    caminho_checkpoint_csv: Optional[Path] = None,
+    registros_anteriores: Optional[list[dict]] = None,
+    checkpoint_a_cada: int = 100,
 ) -> tuple[dict[str, list[Oferta]], set[str]]:
     """
     Coleta ofertas via API oficial da Ludopedia + RadarTabuleiro (Mercado Livre / lojas)
-    + Buscapé (Amazon / varejo) com paralelismo controlado (`ThreadPoolExecutor`).
+    + Buscapé (Amazon / varejo) + Quadrado ao Cubo com paralelismo controlado.
     Cada thread usa sua própria `requests.Session` para segurança de concorrência.
+    Salva checkpoints parciais a cada `checkpoint_a_cada` jogos quando `caminho_checkpoint_csv` é informado.
     """
     resultados: dict[str, list[Oferta]] = {}
     erros: set[str] = set()
+    chaves_ludopedia_fallback: set[str] = set()
     if not jogos_pendentes:
         return resultados, erros
 
@@ -368,6 +376,7 @@ def buscar_ofertas_multi_loja_api(
 
     with requests.Session() as sess_sitemap:
         slug_map_rt = carregar_sitemap_radartabuleiro(sess_sitemap) if consultar_varejo else {}
+        slug_map_mr = carregar_sitemap_mesadorudi(sess_sitemap) if consultar_varejo else {}
 
     thread_local = threading.local()
     sessions_lock = threading.Lock()
@@ -382,7 +391,23 @@ def buscar_ofertas_multi_loja_api(
                 sessions_abertas.append(sess)
         return sess
 
-    def _processar_jogo(nome: str) -> tuple[str, Optional[list[Oferta]], Optional[Exception]]:
+    def _salvar_checkpoint(idx: int) -> None:
+        if not caminho_checkpoint_csv or checkpoint_a_cada <= 0:
+            return
+        if idx % checkpoint_a_cada != 0 and idx != total:
+            return
+        ofertas_parciais = [lst[0] for lst in resultados.values() if lst]
+        consultados_ok = [n for n in resultados.keys() if n not in erros]
+        salvar_csv(
+            ofertas_parciais,
+            caminho_checkpoint_csv,
+            registros_anteriores=registros_anteriores,
+            jogos_consultados_nomes=consultados_ok,
+            chaves_ludopedia_fallback=chaves_ludopedia_fallback,
+        )
+        print(f"[CHECKPOINT] {len(ofertas_parciais)} oferta(s) salvas até agora ({idx}/{total}).")
+
+    def _processar_jogo(nome: str) -> tuple[str, Optional[list[Oferta]], bool, Optional[Exception]]:
         agora = datetime.now().astimezone().isoformat(timespec="seconds")
         sess = _obter_session()
         try:
@@ -390,13 +415,19 @@ def buscar_ofertas_multi_loja_api(
                 sess,
                 nome,
                 slug_map_rt=slug_map_rt,
+                slug_map_mr=slug_map_mr,
                 validar_pagina_ludopedia=validar_anuncio,
                 consultar_varejo=consultar_varejo,
             )
             oferta = resultado_multi_loja_para_oferta(res, timestamp_iso=agora)
-            return nome, ([oferta] if oferta is not None else []), None
+            return (
+                nome,
+                ([oferta] if oferta is not None else []),
+                bool(getattr(res, "ludopedia_indisponivel", False)),
+                None,
+            )
         except Exception as exc:
-            return nome, None, exc
+            return nome, None, False, exc
         finally:
             if total > 1:
                 dormir_entre_requisicoes()
@@ -405,14 +436,19 @@ def buscar_ofertas_multi_loja_api(
     try:
         if workers == 1:
             for idx, item in enumerate(jogos_pendentes, start=1):
-                nome, lista, exc = _processar_jogo(item["nome"])
+                nome, lista, ludo_indisp, exc = _processar_jogo(item["nome"])
                 if exc is not None:
                     print(f"[{nome}] Erro na coleta multi-loja: {exc}")
                     erros.add(nome)
+                elif ludo_indisp and not lista:
+                    erros.add(nome)
                 else:
+                    if ludo_indisp:
+                        chaves_ludopedia_fallback.add(normalizar_chave(nome))
                     resultados[nome] = lista or []
                 if idx % 50 == 0 or idx == total:
                     print(f"[PROGRESSO] {idx}/{total} jogo(s) processado(s).")
+                _salvar_checkpoint(idx)
         else:
             with ThreadPoolExecutor(max_workers=workers) as executor:
                 futuros = [
@@ -420,14 +456,19 @@ def buscar_ofertas_multi_loja_api(
                     for item in jogos_pendentes
                 ]
                 for idx, futuro in enumerate(as_completed(futuros), start=1):
-                    nome, lista, exc = futuro.result()
+                    nome, lista, ludo_indisp, exc = futuro.result()
                     if exc is not None:
                         print(f"[{nome}] Erro na coleta multi-loja: {exc}")
                         erros.add(nome)
+                    elif ludo_indisp and not lista:
+                        erros.add(nome)
                     else:
+                        if ludo_indisp:
+                            chaves_ludopedia_fallback.add(normalizar_chave(nome))
                         resultados[nome] = lista or []
                     if idx % 50 == 0 or idx == total:
                         print(f"[PROGRESSO] {idx}/{total} jogo(s) processado(s).")
+                    _salvar_checkpoint(idx)
     finally:
         for sess in sessions_abertas:
             sess.close()
@@ -647,16 +688,21 @@ def salvar_csv(
     caminho_csv: Path,
     registros_anteriores: Optional[list[dict]] = None,
     jogos_consultados_nomes: Optional[Iterable[str]] = None,
+    chaves_ludopedia_fallback: Optional[set[str]] = None,
 ) -> None:
     """
     Salva as ofertas em CSV ordenado alfabeticamente, preservando registros anteriores
-    não consultados nesta execução e guardando o preço anterior em `preco_anterior_brl`.
+    não consultados nesta execução, guardando o preço anterior em `preco_anterior_brl`
+    e mantendo o último preço da Ludopedia quando ela estiver em fallback/cooldown.
     """
     preco_anterior_por_chave: dict[str, str] = {}
+    registro_anterior_por_chave: dict[str, dict] = {}
     if registros_anteriores:
         for row in registros_anteriores:
             ch = normalizar_chave(row.get("jogo") or "")
             pr = (row.get("preco") or "").strip()
+            if ch:
+                registro_anterior_por_chave[ch] = row
             if ch and pr:
                 preco_anterior_por_chave[ch] = pr
 
@@ -675,6 +721,24 @@ def salvar_csv(
             d["atualizado_em"] = datetime.now().astimezone().isoformat(timespec="seconds")
         ch = normalizar_chave(d.get("jogo") or "")
         chaves_atualizadas.add(ch)
+        if (
+            chaves_ludopedia_fallback
+            and ch in chaves_ludopedia_fallback
+            and not d.get("preco_ludopedia_brl")
+        ):
+            ant = registro_anterior_por_chave.get(ch)
+            if ant and (ant.get("preco_ludopedia_brl") or "").strip():
+                ludo_p_str = ant["preco_ludopedia_brl"].strip()
+                ludo_url = (ant.get("url_ludopedia") or "").strip()
+                d["preco_ludopedia_brl"] = ludo_p_str
+                d["url_ludopedia"] = ludo_url
+                ludo_p = _preco_para_ordenacao(ludo_p_str)
+                atual_p = _preco_para_ordenacao(d.get("preco"))
+                if ludo_p > 0 and (atual_p <= 0 or ludo_p < atual_p):
+                    d["preco"] = f"{ludo_p:.2f}"
+                    d["loja_menor_preco"] = "Ludopedia"
+                    if ludo_url:
+                        d["url"] = ludo_url
         if not d.get("preco_anterior_brl") and ch in preco_anterior_por_chave:
             d["preco_anterior_brl"] = preco_anterior_por_chave[ch]
         novas_linhas.append({campo: d.get(campo, "") for campo in CAMPOS_CSV})

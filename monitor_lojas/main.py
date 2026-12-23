@@ -112,6 +112,9 @@ def executar_monitoramento(
             validar_anuncio=validar_anuncio,
             consultar_varejo=consultar_varejo,
             max_workers=max_workers,
+            caminho_checkpoint_csv=CAMINHO_CSV,
+            registros_anteriores=registros_anteriores,
+            checkpoint_a_cada=100,
         )
         for item in jogos_pendentes:
             nome = item["nome"]
@@ -149,15 +152,16 @@ def executar_monitoramento(
                 if idx < len(jogos_pendentes) - 1:
                     dormir_entre_requisicoes()
 
-    nomes_consultados_ok = [
-        item["nome"] for item in jogos_pendentes if item["nome"] not in erros
-    ]
-    salvar_csv(
-        todas_mais_baratas,
-        CAMINHO_CSV,
-        registros_anteriores=registros_anteriores,
-        jogos_consultados_nomes=nomes_consultados_ok,
-    )
+    if not LUDOPEDIA_ACCESS_TOKEN:
+        nomes_consultados_ok = [
+            item["nome"] for item in jogos_pendentes if item["nome"] not in erros
+        ]
+        salvar_csv(
+            todas_mais_baratas,
+            CAMINHO_CSV,
+            registros_anteriores=registros_anteriores,
+            jogos_consultados_nomes=nomes_consultados_ok,
+        )
     return todas_mais_baratas
 
 
