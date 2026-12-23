@@ -26,7 +26,11 @@ Ferramenta em Python para monitorar preços de jogos de tabuleiro base em **múl
 boardgames/
 ├── executar.py                       # Comando único (executa tudo de ponta a ponta)
 ├── comparador.py                     # Comparação unificada, filtro da coleção e alertas
+├── notificador.py                    # Envio do resumo diário e CSV anexo por e-mail (SMTP)
 ├── comparacao_unificada.csv          # Saída unificada na raiz (ignorada no .gitignore)
+├── requirements.txt                  # Dependências Python do projeto
+├── .github/workflows/
+│   └── monitor_diario.yml            # Automação diária no GitHub Actions (com e-mail)
 ├── .env                              # Credenciais locais da API da Ludopedia (ignorado no .gitignore)
 ├── .gitignore                        # Ignora todos *.csv, __pycache__, .env e caches
 ├── colecao/
@@ -67,8 +71,9 @@ boardgames/
 - Dependências:
 
 ```bash
-pip install requests beautifulsoup4 playwright
-playwright install chromium
+pip install -r requirements.txt
+# Opcional (apenas se rodar Ludopedia sem LUDOPEDIA_ACCESS_TOKEN):
+pip install playwright && playwright install chromium
 ```
 
 - **Token da API da Ludopedia:** configure no arquivo `.env` na raiz do projeto (não versionado no Git):
@@ -103,7 +108,20 @@ py executar.py --ordenar jogo        # Ordena alfabeticamente
 py executar.py --incluir-colecao     # Mostra também jogos das abas Tenho e Favoritos
 py executar.py --incluir-encerrados  # Inclui leilões já expirados
 py executar.py --apenas-ludopedia    # Consulta apenas a Ludopedia (pula Amazon/ML/lojas)
+py executar.py --enviar-email        # Envia o resumo e comparacao_unificada.csv por e-mail
+py executar.py --enviar-email --somente-com-alertas
 ```
+
+### Automação diária na nuvem (GitHub Actions)
+
+O workflow [.github/workflows/monitor_diario.yml](file:///d:/Google%20Drive/Tools/Codes/boardgames/.github/workflows/monitor_diario.yml) executa o projeto automaticamente todos os dias às **09:00 (UTC-3)** e envia o resumo + `comparacao_unificada.csv` por e-mail, sem depender do PC ligado.
+
+No repositório do GitHub, acesse **Settings → Secrets and variables → Actions → New repository secret** e configure:
+- `LUDOPEDIA_ACCESS_TOKEN` (e opcionalmente `LUDOPEDIA_APP_ID`, `LUDOPEDIA_APP_KEY`)
+- `SMTP_USER`: seu e-mail remetente (ex.: seu Gmail)
+- `SMTP_PASSWORD`: **Senha de App** do Gmail (não a senha comum da conta)
+- `EMAIL_DESTINO`: e-mail(s) destinatário(s) separados por vírgula
+- *(Opcional)* `SMTP_HOST` (padrão `smtp.gmail.com`) e `SMTP_PORT` (padrão `465`)
 
 ### Scripts individuais (opcional)
 

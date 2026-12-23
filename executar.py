@@ -10,6 +10,7 @@ from monitor_leiloes.nerdolada_leiloes import executar_coleta_leiloes
 from monitor_lojas.config import LUDOPEDIA_ACCESS_TOKEN
 from monitor_lojas.main import executar_monitoramento
 from monitor_trocas.nerdolada_trocas import executar_coleta_trocas
+from notificador import enviar_email_resumo
 
 
 def executar_tudo(
@@ -20,6 +21,8 @@ def executar_tudo(
     incluir_encerrados: bool = False,
     apenas_ludopedia: bool = False,
     ordenar_por: str = "oportunidade",
+    enviar_email: bool = False,
+    somente_com_alertas: bool = False,
 ) -> dict:
     if not so_comparar:
         if LUDOPEDIA_ACCESS_TOKEN:
@@ -52,6 +55,14 @@ def executar_tudo(
         ordenar_por=ordenar_por,
     )
     imprimir_resumo_unificado(resumo)
+
+    if enviar_email:
+        enviar_email_resumo(
+            resumo,
+            caminho_csv=resumo.get("caminho_saida"),
+            somente_com_alertas=somente_com_alertas,
+        )
+
     return resumo
 
 
@@ -96,6 +107,16 @@ def main() -> None:
         default="oportunidade",
         help="Ordenação da saída unificada (padrão: oportunidade).",
     )
+    parser.add_argument(
+        "--enviar-email",
+        action="store_true",
+        help="Envia o resumo e comparacao_unificada.csv por e-mail via SMTP.",
+    )
+    parser.add_argument(
+        "--somente-com-alertas",
+        action="store_true",
+        help="Com --enviar-email, só envia o e-mail quando houver alertas de preço barato.",
+    )
     args = parser.parse_args()
 
     executar_tudo(
@@ -106,6 +127,8 @@ def main() -> None:
         incluir_encerrados=args.incluir_encerrados,
         apenas_ludopedia=args.apenas_ludopedia,
         ordenar_por=args.ordenar,
+        enviar_email=args.enviar_email,
+        somente_com_alertas=args.somente_com_alertas,
     )
 
 

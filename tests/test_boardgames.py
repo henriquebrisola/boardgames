@@ -1,4 +1,5 @@
 import csv
+import os
 import tempfile
 import unittest
 from datetime import datetime, timedelta
@@ -6,6 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 import comparador
+import notificador
 from colecao import ludopedia_colecao as colecao
 from monitor_leiloes import nerdolada_leiloes
 from monitor_lojas import coletor, lojas, parser as lp_parser
@@ -297,6 +299,81 @@ class TestNerdoladaScrapers(unittest.TestCase):
         """
         ativos = nerdolada_leiloes.parse_leiloes_html(html, agora=datetime(2026, 12, 22, 20, 0, 0))
         self.assertEqual([a.jogo for a in ativos], ["Ouch!", "Dobro"])
+
+
+class TestNotificadorEmail(unittest.TestCase):
+    def test_montar_e_enviar_email_resumo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "comparacao_unificada.csv"
+            csv_path.write_text("origem,jogo\ntroca,Scout\n", encoding="utf-8")
+
+            resumo = {
+                "total_colecao": 35,
+                "filtrados_colecao": 18,
+                "mediana_brl_nl": 0.2447,
+                "alertas_reais": [
+                    {
+                        "jogo": "Wingspan",
+                        "preco": 399.36,
+                        "loja": "Tubaleria",
+                        "motivos": ["-42% vs coleta anterior"],
+                        "url": "https://tubaleria.store/wingspan",
+                    }
+                ],
+                "alertas_nerdoletas": [
+                    {
+                        "origem": "troca",
+                        "jogo": "Scout",
+                        "valor_nerdoletas": 200,
+                        "menor_preco_brl": "88.50",
+                        "loja_menor_preco": "Ludopedia",
+                        "horas_restantes": "",
+                        "motivo_alerta": "R$ 0.44/NL (+81% vs mediana)",
+                        "url_nerdolada": "https://www.nerdolada.com.br/mercado-de-trocas/732",
+                    }
+                ],
+                "linhas": [
+                    {
+                        "origem": "troca",
+                        "jogo": "Scout",
+                        "valor_nerdoletas": 200,
+                        "horas_restantes": "",
+                        "menor_preco_brl": "88.50",
+                        "loja_menor_preco": "Ludopedia",
+                        "brl_por_nerdoleta": "0.4425",
+                    }
+                ],
+                "caminho_saida": csv_path,
+            }
+
+            assunto, txt, corpo_html = notificador.montar_conteudo_email(resumo)
+            self.assertIn("2 alerta(s)", assunto)
+            self.assertIn("Wingspan", txt)
+            self.assertIn("Scout", corpo_html)
+
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "SMTP_USER": "bot@example.com",
+                    "SMTP_PASSWORD": "app-password",
+                    "EMAIL_DESTINO": "user@example.com",
+                },
+                clear=False,
+            ), mock.patch("notificador.smtplib.SMTP_SSL") as smtp_cls:
+                enviado = notificador.enviar_email_resumo(resumo, caminho_csv=csv_path)
+
+            self.assertTrue(enviado)
+            smtp_inst = smtp_cls.return_value.__enter__.return_value
+            smtp_inst.login.assert_called_once_with("bot@example.com", "app-password")
+            smtp_inst.send_message.assert_called_once()
+            msg = smtp_inst.send_message.call_args[0][0]
+            anexos = list(msg.iter_attachments())
+            self.assertEqual(len(anexos), 1)
+            self.assertEqual(anexos[0].get_filename(), "comparacao_unificada.csv")
+
+    def test_pula_envio_quando_sem_alertas_e_somente_com_alertas(self):
+        resumo = {"alertas_reais": [], "alertas_nerdoletas": [], "linhas": []}
+        self.assertFalse(notificador.enviar_email_resumo(resumo, somente_com_alertas=True))
 
 
 if __name__ == "__main__":
