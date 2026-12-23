@@ -28,7 +28,11 @@ LUDOPEDIA_APP_KEY: str = os.environ.get("LUDOPEDIA_APP_KEY", "").strip()
 LUDOPEDIA_ACCESS_TOKEN: str = os.environ.get("LUDOPEDIA_ACCESS_TOKEN", "").strip()
 LUDOPEDIA_USUARIO: str = os.environ.get("LUDOPEDIA_USUARIO", "hickbrisola").strip()
 
-# Token OAuth opcional da API oficial do Mercado Livre (developers.mercadolivre.com.br)
+# Credenciais OAuth opcionais da API oficial do Mercado Livre (developers.mercadolivre.com.br)
+MELI_CLIENT_ID: str = os.environ.get("MELI_CLIENT_ID", "").strip()
+MELI_CLIENT_SECRET: str = os.environ.get("MELI_CLIENT_SECRET", "").strip()
+MELI_REDIRECT_URI: str = os.environ.get("MELI_REDIRECT_URI", "https://localhost").strip()
+MELI_REFRESH_TOKEN: str = os.environ.get("MELI_REFRESH_TOKEN", "").strip()
 MELI_ACCESS_TOKEN: str = os.environ.get("MELI_ACCESS_TOKEN", "").strip()
 
 # Fallback para Playwright caso não haja ACCESS_TOKEN da API da Ludopedia
@@ -47,6 +51,7 @@ APENAS_VENDA_DIRETA: bool = True
 CAMINHO_CSV: Path = BASE_DIR / "saida" / "precos_lojas.csv"
 CAMINHO_SITEMAP_CACHE: Path = BASE_DIR / "saida" / "radartabuleiro_sitemap.json"
 CAMINHO_SITEMAP_MESADORUDI_CACHE: Path = BASE_DIR / "saida" / "mesadorudi_sitemap.json"
+CAMINHO_MELI_TOKEN_CACHE: Path = BASE_DIR / "saida" / "meli_token.json"
 CAMINHO_DEBUG_HTML: Path = BASE_DIR / "saida" / "debug_sem_grid.html"
 
 # Paralelismo controlado e intervalo aleatório entre requisições por worker

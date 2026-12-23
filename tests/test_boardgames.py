@@ -11,7 +11,7 @@ import notificador
 from colecao import ludopedia_colecao as colecao
 from monitor_caixas import nerdolada_caixas
 from monitor_leiloes import nerdolada_leiloes
-from monitor_lojas import atualizar_top_jogos, coletor, lojas, parser as lp_parser
+from monitor_lojas import atualizar_top_jogos, coletor, lojas, meli_auth, parser as lp_parser
 from monitor_nerdopedia import nerdolada_jogos
 from monitor_trocas import nerdolada_trocas
 
@@ -1064,6 +1064,78 @@ class TestNerdopediaLeiloes(unittest.TestCase):
             self.assertEqual(resumo["total_vendas_ref_leilao"], 10)
             self.assertAlmostEqual(resumo["mediana_brl_nl_trocas"], 0.10, places=3)
             self.assertEqual(resumo["linhas"][0]["media_leilao_nl"], 300)
+
+
+class TestMeliAuth(unittest.TestCase):
+    def test_obter_token_meli_client_credentials_e_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cache_path = tmp_path / "meli_token.json"
+            env_path = tmp_path / ".env"
+            env_path.write_text("MELI_CLIENT_ID=123\nMELI_CLIENT_SECRET=sec\n", encoding="utf-8")
+
+            fake_resp = {
+                "access_token": "APP_USR-fake-token-123456",
+                "token_type": "Bearer",
+                "expires_in": 21600,
+            }
+            with mock.patch.dict(
+                os.environ,
+                {"MELI_CLIENT_ID": "123", "MELI_CLIENT_SECRET": "sec", "MELI_REFRESH_TOKEN": ""},
+                clear=False,
+            ), mock.patch.object(
+                meli_auth, "_requisitar_oauth_token", return_value=fake_resp
+            ) as req_mock:
+                tok1 = meli_auth.obter_token_meli(
+                    forcar_renovacao=True,
+                    cache_path=cache_path,
+                    atualizar_env=True,
+                    caminho_env=env_path,
+                )
+                # Segunda chamada usa cache sem nova requisição HTTP
+                tok2 = meli_auth.obter_token_meli(cache_path=cache_path)
+
+            self.assertEqual(tok1, "APP_USR-fake-token-123456")
+            self.assertEqual(tok2, "APP_USR-fake-token-123456")
+            self.assertEqual(req_mock.call_count, 1)
+            self.assertIn("MELI_ACCESS_TOKEN=APP_USR-fake-token-123456", env_path.read_text(encoding="utf-8"))
+
+    def test_trocar_codigo_por_token_extrai_code_de_url(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cache_path = tmp_path / "meli_token.json"
+            env_path = tmp_path / ".env"
+            env_path.write_text("LUDOPEDIA_USUARIO=hickbrisola\n", encoding="utf-8")
+
+            fake_resp = {
+                "access_token": "APP_USR-from-code-999",
+                "refresh_token": "TG-refresh-888",
+                "expires_in": 21600,
+            }
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "MELI_CLIENT_ID": "123",
+                    "MELI_CLIENT_SECRET": "sec",
+                    "MELI_REDIRECT_URI": "https://localhost",
+                },
+                clear=False,
+            ), mock.patch.object(
+                meli_auth, "_requisitar_oauth_token", return_value=fake_resp
+            ) as req_mock:
+                reg = meli_auth.trocar_codigo_por_token(
+                    "https://localhost/?code=TG-abc123",
+                    cache_path=cache_path,
+                    atualizar_env=True,
+                    caminho_env=env_path,
+                )
+
+            self.assertEqual(reg["access_token"], "APP_USR-from-code-999")
+            self.assertEqual(req_mock.call_args[0][1]["code"], "TG-abc123")
+            env_txt = env_path.read_text(encoding="utf-8")
+            self.assertIn("MELI_ACCESS_TOKEN=APP_USR-from-code-999", env_txt)
+            self.assertIn("MELI_REFRESH_TOKEN=TG-refresh-888", env_txt)
+            self.assertIn("LUDOPEDIA_USUARIO=hickbrisola", env_txt)
 
 
 if __name__ == "__main__":

@@ -19,8 +19,11 @@ try:
         HEADERS,
         LUDOPEDIA_ACCESS_TOKEN,
         MELI_ACCESS_TOKEN,
+        MELI_CLIENT_ID,
+        MELI_CLIENT_SECRET,
         ORDENACAO_LOJA,
     )
+    from .meli_auth import obter_token_meli
     from .parser import (
         Oferta,
         eh_anuncio_nao_base_pela_pagina,
@@ -39,8 +42,11 @@ except ImportError:
         HEADERS,
         LUDOPEDIA_ACCESS_TOKEN,
         MELI_ACCESS_TOKEN,
+        MELI_CLIENT_ID,
+        MELI_CLIENT_SECRET,
         ORDENACAO_LOJA,
     )
+    from meli_auth import obter_token_meli
     from parser import (
         Oferta,
         eh_anuncio_nao_base_pela_pagina,
@@ -935,23 +941,36 @@ def consultar_mercadolivre_api(
     nome_jogo: str,
     access_token: Optional[str] = None,
 ) -> Optional[OfertaLoja]:
-    """Consulta a API oficial do Mercado Livre (requer MELI_ACCESS_TOKEN OAuth)."""
-    token = (access_token or MELI_ACCESS_TOKEN or "").strip()
+    """
+    Consulta a API oficial do Mercado Livre, renovando o token APP_USR-...
+    automaticamente via MELI_CLIENT_ID/MELI_CLIENT_SECRET/MELI_REFRESH_TOKEN.
+    """
+    token = (access_token or obter_token_meli(session) or "").strip()
     if not token:
         return None
+    termo = nome_canonico_jogo(nome_jogo)
+    params = {
+        "q": termo,
+        "category": MELI_CATEGORY_BOARDGAMES,
+        "sort": "price_asc",
+        "limit": 20,
+    }
     try:
-        termo = nome_canonico_jogo(nome_jogo)
         resp = session.get(
             URL_MELI_API_SEARCH,
-            params={
-                "q": termo,
-                "category": MELI_CATEGORY_BOARDGAMES,
-                "sort": "price_asc",
-                "limit": 20,
-            },
+            params=params,
             headers={**HEADERS, "Authorization": f"Bearer {token}"},
             timeout=20,
         )
+        if resp.status_code == 401 and not access_token:
+            novo_token = obter_token_meli(session, forcar_renovacao=True)
+            if novo_token:
+                resp = session.get(
+                    URL_MELI_API_SEARCH,
+                    params=params,
+                    headers={**HEADERS, "Authorization": f"Bearer {novo_token}"},
+                    timeout=20,
+                )
         if resp.status_code != 200:
             return None
         return parse_ofertas_mercadolivre_api(resp.json(), nome_jogo)
@@ -1030,7 +1049,7 @@ def consultar_todas_lojas_jogo(
             except Exception as exc:
                 print(f"[{nome_jogo}] Aviso Mesa do Rudi: {exc}")
 
-        if MELI_ACCESS_TOKEN:
+        if MELI_ACCESS_TOKEN or (MELI_CLIENT_ID and MELI_CLIENT_SECRET):
             try:
                 ml_api = consultar_mercadolivre_api(session, nome_jogo)
                 if ml_api is not None and (
