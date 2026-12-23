@@ -55,16 +55,55 @@ CATEGORIAS_BUSCAPE_IGNORADAS = (
     "/suplementos/",
     "/moveis/",
     "/livros/",
+    "/ebook/",
+    "/audiobook/",
+    "/dvd/",
+    "/blu-ray/",
+    "/bluray/",
+    "/filme/",
+    "/filmes/",
+    "/musica/",
+    "/cd/",
+    "/vinil/",
+    "/hq/",
+    "/hqs/",
+    "/quadrinhos/",
     "/celulares/",
     "/eletrodomesticos/",
+    "/eletronicos/",
     "/beleza/",
     "/perfumaria/",
     "/moda/",
+    "/roupas/",
     "/calcados/",
     "/informatica/",
     "/cama-mesa-banho/",
     "/bebes/",
     "/automotivo/",
+    "/video-game/",
+    "/videogame/",
+    "/console/",
+    "/relogios/",
+    "/poster/",
+)
+
+TERMOS_MIDIA_IGNORADOS_BUSCAPE = (
+    "dvd",
+    "blu-ray",
+    "bluray",
+    "livro",
+    "ebook",
+    "capa dura",
+    "brochura",
+    "hq",
+    "quadrinho",
+    "vinil",
+    "trilha sonora",
+    "soundtrack",
+    "camiseta",
+    "camisa",
+    "caneca",
+    "poster",
 )
 
 TERMOS_CONTEXTO_BG = (
@@ -453,6 +492,19 @@ def parse_buscape_html(
 
         texto_card = normalizar_texto(card.get_text(" ", strip=True))
         texto_norm = normalizar_chave(texto_card)
+        titulo_norm = normalizar_chave(titulo)
+        nome_norm = normalizar_chave(nome_jogo)
+
+        # Ignora mídias e produtos não relacionados (ex.: DVD, livro, HQ, camiseta)
+        tokens_titulo = set(re.findall(r"[a-z0-9-]+", titulo_norm))
+        tokens_nome = set(re.findall(r"[a-z0-9-]+", nome_norm))
+        if any(
+            (t in tokens_titulo or (len(t.split()) > 1 and t in titulo_norm))
+            and t not in tokens_nome
+            and t not in nome_norm
+            for t in TERMOS_MIDIA_IGNORADOS_BUSCAPE
+        ):
+            continue
 
         # Para nomes de 1 palavra (ex.: "Trio", "Oak", "Pessoa"), exige contexto de board game
         if nome_curto:

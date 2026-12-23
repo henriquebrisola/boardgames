@@ -12,6 +12,7 @@ from colecao import ludopedia_colecao as colecao
 from monitor_caixas import nerdolada_caixas
 from monitor_leiloes import nerdolada_leiloes
 from monitor_lojas import atualizar_top_jogos, coletor, lojas, parser as lp_parser
+from monitor_nerdopedia import nerdolada_jogos
 from monitor_trocas import nerdolada_trocas
 
 
@@ -138,6 +139,20 @@ class TestMultiLojaExtractors(unittest.TestCase):
               <h2 data-testid="product-card::name">Galápagos Everdell: Mistwood (Expansão)</h2>
               <span>Amazon</span>
               <div data-testid="product-card::price">R$ 264,09</div>
+            </a>
+          </div>
+          <div data-testid="product-card">
+            <a data-testid="product-card::card" href="/dvd/a-ilha-do-tesouro">
+              <h2 data-testid="product-card::name">Everdell</h2>
+              <span>Via Amazon</span>
+              <div data-testid="product-card::price">R$ 75,00</div>
+            </a>
+          </div>
+          <div data-testid="product-card">
+            <a data-testid="product-card::card" href="/lead?oid=99">
+              <h2 data-testid="product-card::name">Everdell DVD</h2>
+              <span>Via Amazon</span>
+              <div data-testid="product-card::price">R$ 49,90</div>
             </a>
           </div>
           <div data-testid="product-card">
@@ -815,6 +830,88 @@ class TestCaixasPremiadas(unittest.TestCase):
             precos = {j["jogo"]: j["preco_brl"] for j in res[0]["jogos_detalhe"]}
             self.assertEqual(precos["Luthier"], 572.05)
             self.assertEqual(precos["Got Five!"], 173.05)
+
+
+class TestNerdopediaLeiloes(unittest.TestCase):
+    def test_parse_listagem_e_media_leilao(self):
+        html_list = """
+        <div>
+          <a class="jogo-card" href="/jogos/7-wonders-duel">
+            <div class="jogo-card-corpo"><h4>7 Wonders Duel</h4></div>
+          </a>
+          <a class="jogo-card" href="/jogos/brass-birmingham">
+            <div class="jogo-card-corpo"><h4>Brass: Birmingham</h4></div>
+          </a>
+        </div>
+        """
+        jogos = nerdolada_jogos.parse_listagem_jogos_html(html_list)
+        self.assertEqual([j["slug"] for j in jogos], ["7-wonders-duel", "brass-birmingham"])
+
+        html_det = """
+        <html><body>
+          <h1>7 Wonders Duel</h1>
+          <div>
+            <h3>💰 Valor médio em leilão</h3>
+            <p>🪙 550</p>
+            <p>Média de 2 venda(s) já encerrada(s) desse jogo em Nerdoletas.</p>
+          </div>
+        </body></html>
+        """
+        det = nerdolada_jogos.parse_media_leilao_html(
+            html_det, url="https://www.nerdolada.com.br/jogos/7-wonders-duel"
+        )
+        self.assertIsNotNone(det)
+        self.assertEqual(det["jogo"], "7 Wonders Duel")
+        self.assertEqual(det["media_leilao_nl"], 550)
+        self.assertEqual(det["vendas_encerradas"], 2)
+
+    def test_comparador_prioriza_referencia_leiloes_encerrados(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            trocas_csv = tmp_path / "trocas.csv"
+            leiloes_csv = tmp_path / "leiloes.csv"
+            precos_csv = tmp_path / "precos.csv"
+            colecao_csv = tmp_path / "colecao.csv"
+            medias_csv = tmp_path / "medias.csv"
+            saida_csv = tmp_path / "saida.csv"
+
+            with colecao_csv.open("w", encoding="utf-8", newline="") as f:
+                csv.DictWriter(f, fieldnames=colecao.CAMPOS_COLECAO_CSV).writeheader()
+            with leiloes_csv.open("w", encoding="utf-8", newline="") as f:
+                csv.DictWriter(f, fieldnames=nerdolada_leiloes.CAMPOS_CSV_LEILOES).writeheader()
+            with trocas_csv.open("w", encoding="utf-8", newline="") as f:
+                w = csv.DictWriter(f, fieldnames=["jogo", "valor_nerdoletas", "vendedor", "status", "url"])
+                w.writeheader()
+                # Trocas inflacionadas (~R$ 0,10/NL)
+                w.writerow({"jogo": "Jogo A", "valor_nerdoletas": "1000", "vendedor": "V1", "status": "ativo", "url": "t1"})
+            with precos_csv.open("w", encoding="utf-8", newline="") as f:
+                w = csv.DictWriter(f, fieldnames=coletor.CAMPOS_CSV)
+                w.writeheader()
+                w.writerow({"jogo": "Jogo A", "preco": "100.00", "condicao": "novo", "titulo_anuncio": "Jogo A", "subtitulo": "", "url": "u1", "atualizado_em": "2026-12-22T19:00:00", "loja_menor_preco": "Ludopedia"})
+                w.writerow({"jogo": "Jogo B", "preco": "150.00", "condicao": "novo", "titulo_anuncio": "Jogo B", "subtitulo": "", "url": "u2", "atualizado_em": "2026-12-22T19:00:00", "loja_menor_preco": "Ludopedia"})
+                w.writerow({"jogo": "Jogo C", "preco": "200.00", "condicao": "novo", "titulo_anuncio": "Jogo C", "subtitulo": "", "url": "u3", "atualizado_em": "2026-12-22T19:00:00", "loja_menor_preco": "Ludopedia"})
+            with medias_csv.open("w", encoding="utf-8", newline="") as f:
+                w = csv.DictWriter(f, fieldnames=nerdolada_jogos.CAMPOS_CATALOGO_CSV)
+                w.writeheader()
+                # Leilões reais (~R$ 0,33/NL)
+                w.writerow({"jogo": "Jogo A", "slug": "jogo-a", "url_jogo": "u", "media_leilao_nl": "300", "vendas_encerradas": "5", "atualizado_em": "2026-12-23T10:00:00"})
+                w.writerow({"jogo": "Jogo B", "slug": "jogo-b", "url_jogo": "u", "media_leilao_nl": "450", "vendas_encerradas": "3", "atualizado_em": "2026-12-23T10:00:00"})
+                w.writerow({"jogo": "Jogo C", "slug": "jogo-c", "url_jogo": "u", "media_leilao_nl": "600", "vendas_encerradas": "2", "atualizado_em": "2026-12-23T10:00:00"})
+
+            resumo = comparador.gerar_comparacao_unificada(
+                caminho_trocas=trocas_csv,
+                caminho_leiloes=leiloes_csv,
+                caminho_precos=precos_csv,
+                caminho_colecao=colecao_csv,
+                caminho_saida=saida_csv,
+                caminho_medias_leilao=medias_csv,
+            )
+            self.assertEqual(resumo["fonte_referencia_nl"], "leiloes_encerrados")
+            self.assertAlmostEqual(resumo["mediana_brl_nl"], 1.0 / 3.0, places=3)
+            self.assertEqual(resumo["qtd_jogos_ref_leilao"], 3)
+            self.assertEqual(resumo["total_vendas_ref_leilao"], 10)
+            self.assertAlmostEqual(resumo["mediana_brl_nl_trocas"], 0.10, places=3)
+            self.assertEqual(resumo["linhas"][0]["media_leilao_nl"], 300)
 
 
 if __name__ == "__main__":

@@ -1061,4 +1061,13 @@ JOGOS: list[ItemJogo] = [
     {"nome": 'The Guild of Merchant Explorers', "url": None},
     {"nome": 'Luthier', "url": None},
     {"nome": 'Got Five!', "url": None},
+    {"nome": 'Bode of War', "url": None},
+    {"nome": 'Panda Panda', "url": None},
+    {"nome": 'Ticket To Ride: Paris', "url": None},
+    {"nome": 'Abluxxen', "url": None},
+    {"nome": 'Turma da Mônica: Aventuras no Limoeiro', "url": None},
+    {"nome": 'Word Traveler', "url": None},
+    {"nome": 'Bandido', "url": None},
+    {"nome": 'Caper: Europe', "url": None},
+    {"nome": 'Fábula & Fama', "url": None},
 ]

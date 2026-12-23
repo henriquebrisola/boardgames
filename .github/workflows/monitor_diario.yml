@@ -50,6 +50,7 @@ jobs:
             monitor_lojas/saida/precos_lojas.csv
             monitor_lojas/saida/radartabuleiro_sitemap.json
             monitor_caixas/saida/nerdolada_caixas.csv
+            monitor_nerdopedia/saida/nerdolada_jogos_leiloes.csv
           key: precos-lojas-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             precos-lojas-
@@ -90,3 +91,4 @@ jobs:
             monitor_trocas/saida/*.csv
             monitor_leiloes/saida/*.csv
             monitor_caixas/saida/*.csv
+            monitor_nerdopedia/saida/*.csv

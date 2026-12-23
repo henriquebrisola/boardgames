@@ -6,6 +6,10 @@ from pathlib import Path
 from typing import Optional
 
 from colecao.ludopedia_colecao import CAMINHO_COLECAO_CSV, carregar_colecao_csv
+from monitor_nerdopedia.nerdolada_jogos import (
+    CAMINHO_CATALOGO_CSV as CAMINHO_MEDIAS_LEILAO_CSV,
+    carregar_medias_leilao_csv,
+)
 from monitor_lojas.config import (
     ALERTA_DESCONTO_ENTRE_LOJAS_PCT,
     ALERTA_DESCONTO_MEDIANA_90D_PCT,
@@ -44,6 +48,8 @@ CAMPOS_SAIDA_UNIFICADA = [
     "loja_outras",
     "brl_por_nerdoleta",
     "nerdoletas_por_brl",
+    "media_leilao_nl",
+    "vendas_leilao",
     "alerta_barato",
     "motivo_alerta",
     "vendedor_ou_status",
@@ -315,12 +321,25 @@ def avaliar_alerta_reais(info_loja: dict) -> list[str]:
     return motivos
 
 
+def _mediana_sem_outliers(valores: list[float]) -> Optional[float]:
+    if not valores:
+        return None
+    if len(valores) >= 5:
+        ordenados = sorted(valores)
+        q1, _, q3 = statistics.quantiles(ordenados, n=4)
+        iqr = q3 - q1
+        limpos = [t for t in ordenados if (q1 - 1.5 * iqr) <= t <= (q3 + 1.5 * iqr)]
+        return statistics.median(limpos or ordenados)
+    return statistics.median(valores)
+
+
 def gerar_comparacao_unificada(
     caminho_trocas: Path = CAMINHO_TROCAS_CSV,
     caminho_leiloes: Path = CAMINHO_LEILOES_CSV,
     caminho_precos: Path = CAMINHO_PRECOS_CSV,
     caminho_colecao: Path = CAMINHO_COLECAO_CSV,
     caminho_saida: Path = CAMINHO_SAIDA_UNIFICADA,
+    caminho_medias_leilao: Path = CAMINHO_MEDIAS_LEILAO_CSV,
     incluir_colecao: bool = False,
     incluir_encerrados: bool = False,
     ordenar_por: str = "oportunidade",
@@ -330,6 +349,10 @@ def gerar_comparacao_unificada(
     Cruza Trocas + Leilões da Nerdolada com os menores preços multi-loja em R$,
     filtra jogos da coleção ('Tenho' e 'Favoritos') e gera alertas de preço muito
     barato em Reais ou em Nerdoletas (trocas + leilões <= 24h).
+
+    Para referência de conversão R$/NL, prioriza os valores médios reais de
+    leilões encerrados da Nerdopedia (/jogos), usando os anúncios de troca
+    apenas como fallback quando não houver amostra suficiente.
     """
     itens_col, chaves_tenho_raw, chaves_favoritos_raw = carregar_colecao_csv(caminho_colecao)
     chaves_tenho = {normalizar_chave(c) for c in chaves_tenho_raw}
@@ -346,10 +369,36 @@ def gerar_comparacao_unificada(
     leiloes = carregar_leiloes_ativos(
         caminho_leiloes, agora=agora, incluir_encerrados=incluir_encerrados
     )
+    medias_leilao_lista = carregar_medias_leilao_csv(caminho_medias_leilao)
+    medias_leilao_map: dict[str, dict] = {
+        normalizar_chave(m["jogo"]): m for m in medias_leilao_lista
+    }
 
     todas_entradas = trocas + leiloes
 
-    # Mediana de mercado R$/NL usando trocas válidas (sem placeholders/outliers)
+    # Mediana real R$/NL usando vendas encerradas em leilão (/jogos/<slug>)
+    taxas_leiloes_reais: list[float] = []
+    soma_brl_pond = 0.0
+    soma_nl_pond = 0.0
+    total_vendas_ref = 0
+    for m in medias_leilao_lista:
+        p_info = precos_map.get(normalizar_chave(m["jogo"]))
+        media_nl = m["media_leilao_nl"]
+        if not p_info or media_nl <= 0:
+            continue
+        menor_brl_m = p_info["menor_preco_brl"]
+        taxas_leiloes_reais.append(menor_brl_m / media_nl)
+        peso = max(1, int(m.get("vendas_encerradas") or 0))
+        soma_brl_pond += menor_brl_m * peso
+        soma_nl_pond += media_nl * peso
+        total_vendas_ref += int(m.get("vendas_encerradas") or 0)
+
+    mediana_brl_nl_leiloes = _mediana_sem_outliers(taxas_leiloes_reais)
+    media_ponderada_brl_nl_leiloes = (
+        (soma_brl_pond / soma_nl_pond) if soma_nl_pond > 0 else None
+    )
+
+    # Mediana de mercado R$/NL usando trocas anunciadas (fallback e comparação)
     taxas_troca_validas: list[float] = []
     for item in trocas:
         if item["valor_nerdoletas"] >= LIMITE_PLACEHOLDER_NERDOLETAS:
@@ -358,15 +407,14 @@ def gerar_comparacao_unificada(
         if p_info:
             taxas_troca_validas.append(p_info["menor_preco_brl"] / item["valor_nerdoletas"])
 
-    mediana_brl_nl: Optional[float] = None
-    if len(taxas_troca_validas) >= 5:
-        ordenados = sorted(taxas_troca_validas)
-        q1, _, q3 = statistics.quantiles(ordenados, n=4)
-        iqr = q3 - q1
-        limpos = [t for t in ordenados if (q1 - 1.5 * iqr) <= t <= (q3 + 1.5 * iqr)]
-        mediana_brl_nl = statistics.median(limpos or ordenados)
-    elif taxas_troca_validas:
-        mediana_brl_nl = statistics.median(taxas_troca_validas)
+    mediana_brl_nl_trocas = _mediana_sem_outliers(taxas_troca_validas)
+
+    if len(taxas_leiloes_reais) >= 3 and mediana_brl_nl_leiloes is not None:
+        mediana_brl_nl: Optional[float] = mediana_brl_nl_leiloes
+        fonte_referencia_nl = "leiloes_encerrados"
+    else:
+        mediana_brl_nl = mediana_brl_nl_trocas
+        fonte_referencia_nl = "trocas_anunciadas"
 
     # Alertas em R$ para jogos monitorados fora da coleção (Tenho + Favoritos)
     alertas_reais_por_chave: dict[str, list[str]] = {}
@@ -402,6 +450,7 @@ def gerar_comparacao_unificada(
         favorito = chave in chaves_favoritos
         desejo = chave in chaves_desejos
         p_info = precos_map.get(chave)
+        ref_jogo = medias_leilao_map.get(chave)
         menor_brl = p_info["menor_preco_brl"] if p_info else None
         val_nd = item["valor_nerdoletas"]
         brl_por_nd = (menor_brl / val_nd) if menor_brl else None
@@ -461,6 +510,8 @@ def gerar_comparacao_unificada(
                 "loja_outras": p_info["loja_outras"] if p_info else "",
                 "brl_por_nerdoleta": _fmt_float(brl_por_nd, 4),
                 "nerdoletas_por_brl": _fmt_float(nd_por_brl, 4),
+                "media_leilao_nl": ref_jogo["media_leilao_nl"] if ref_jogo else "",
+                "vendas_leilao": ref_jogo["vendas_encerradas"] if ref_jogo else "",
                 "alerta_barato": alerta_tipo,
                 "motivo_alerta": motivo_str,
                 "vendedor_ou_status": item["vendedor_ou_status"],
@@ -556,6 +607,12 @@ def gerar_comparacao_unificada(
         "total_desejos": len(chaves_desejos),
         "total_colecao": len(chaves_colecao),
         "mediana_brl_nl": mediana_brl_nl,
+        "fonte_referencia_nl": fonte_referencia_nl,
+        "mediana_brl_nl_leiloes": mediana_brl_nl_leiloes,
+        "media_ponderada_brl_nl_leiloes": media_ponderada_brl_nl_leiloes,
+        "mediana_brl_nl_trocas": mediana_brl_nl_trocas,
+        "qtd_jogos_ref_leilao": len(taxas_leiloes_reais),
+        "total_vendas_ref_leilao": total_vendas_ref,
         "alertas_reais": alertas_reais_lista,
         "alertas_nerdoletas": [r for r in csv_rows if "NERDOLETAS" in r["alerta_barato"]],
         "oportunidades_desejos": oportunidades_desejos,
@@ -572,9 +629,30 @@ def imprimir_resumo_unificado(resumo: dict) -> None:
         f"Removidos dos resultados: {resumo['filtrados_colecao']}"
     )
     if resumo["mediana_brl_nl"]:
-        print(
-            f"Referência de mercado (trocas): 1 Nerdoleta ≈ R$ {resumo['mediana_brl_nl']:.4f}"
-        )
+        fonte = resumo.get("fonte_referencia_nl", "trocas_anunciadas")
+        nl_por_brl = 1.0 / resumo["mediana_brl_nl"]
+        if fonte == "leiloes_encerrados":
+            print(
+                f"Referência de mercado (leilões encerrados: "
+                f"{resumo.get('qtd_jogos_ref_leilao', 0)} jogos / "
+                f"{resumo.get('total_vendas_ref_leilao', 0)} vendas): "
+                f"1 NL ≈ R$ {resumo['mediana_brl_nl']:.4f} | R$ 1,00 ≈ {nl_por_brl:.2f} NL"
+            )
+            if resumo.get("media_ponderada_brl_nl_leiloes"):
+                mp = resumo["media_ponderada_brl_nl_leiloes"]
+                print(
+                    f"  Média ponderada por vendas: 1 NL ≈ R$ {mp:.4f} | R$ 1,00 ≈ {1.0/mp:.2f} NL"
+                )
+            if resumo.get("mediana_brl_nl_trocas"):
+                mt = resumo["mediana_brl_nl_trocas"]
+                print(
+                    f"  Comparativo (trocas anunciadas): 1 NL ≈ R$ {mt:.4f} | R$ 1,00 ≈ {1.0/mt:.2f} NL"
+                )
+        else:
+            print(
+                f"Referência de mercado (trocas anunciadas): "
+                f"1 NL ≈ R$ {resumo['mediana_brl_nl']:.4f} | R$ 1,00 ≈ {nl_por_brl:.2f} NL"
+            )
 
     oportunidades_desejos = resumo.get("oportunidades_desejos") or []
     print(f"\n=== LISTA DE DESEJOS ({len(oportunidades_desejos)}) ===")

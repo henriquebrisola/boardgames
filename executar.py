@@ -16,6 +16,7 @@ from monitor_caixas.nerdolada_caixas import (
 from monitor_leiloes.nerdolada_leiloes import executar_coleta_leiloes
 from monitor_lojas.config import LUDOPEDIA_ACCESS_TOKEN, MAX_WORKERS
 from monitor_lojas.main import executar_monitoramento
+from monitor_nerdopedia.nerdolada_jogos import coletar_medias_leilao_nerdolada
 from monitor_trocas.nerdolada_trocas import executar_coleta_trocas
 from notificador import enviar_email_caixas, enviar_email_resumo
 
@@ -24,6 +25,7 @@ def executar_tudo(
     so_comparar: bool = False,
     so_caixas: bool = False,
     sem_caixas: bool = False,
+    sem_nerdopedia: bool = False,
     forcar_precos: bool = False,
     horas_cache: float = 24.0,
     incluir_colecao: bool = False,
@@ -72,10 +74,18 @@ def executar_tudo(
             except Exception as exc:
                 print(f"[AVISO] Falha ao coletar caixas premiadas: {exc}")
 
+        nomes_nerdopedia: list[str] = []
+        if not sem_nerdopedia:
+            try:
+                medias_leilao = coletar_medias_leilao_nerdolada()
+                nomes_nerdopedia = [m["jogo"] for m in medias_leilao if m.get("jogo")]
+            except Exception as exc:
+                print(f"[AVISO] Falha ao coletar médias de leilão da Nerdopedia: {exc}")
+
         nomes_trocas = [a.jogo for a in trocas]
         nomes_leiloes = [l.jogo for l in leiloes]
         nomes_para_monitorar = (
-            nomes_trocas + nomes_leiloes + nomes_caixas + nomes_desejos
+            nomes_trocas + nomes_leiloes + nomes_caixas + nomes_desejos + nomes_nerdopedia
         )
         jogos_lista, adicionados = sincronizar_jogos_py(
             nomes_para_monitorar, chaves_colecao=chaves_colecao
@@ -84,10 +94,10 @@ def executar_tudo(
             f"[JOGOS] {len(jogos_lista)} jogo(s) monitorado(s) ({adicionados} novo(s))."
         )
 
-        # Prioridade: 0=trocas, 1=leilões, 2=caixas, 3=desejos (demais: mais antigos primeiro)
+        # Prioridade: 0=trocas, 1=leilões, 2=caixas, 3=desejos, 4=nerdopedia (demais: mais antigos primeiro)
         prioridades: dict[str, int] = {}
         for rank, grupo in enumerate(
-            (nomes_trocas, nomes_leiloes, nomes_caixas, nomes_desejos)
+            (nomes_trocas, nomes_leiloes, nomes_caixas, nomes_desejos, nomes_nerdopedia)
         ):
             for nome in grupo:
                 prioridades.setdefault(nome, rank)
@@ -149,6 +159,11 @@ def main() -> None:
         help="Pula a análise das Caixas Premiadas na execução completa.",
     )
     parser.add_argument(
+        "--sem-nerdopedia",
+        action="store_true",
+        help="Pula a coleta de médias de leilões encerrados em /jogos na execução completa.",
+    )
+    parser.add_argument(
         "--force",
         action="store_true",
         help="Ignora o cache de 24h e recoleta os preços de todos os jogos.",
@@ -202,6 +217,7 @@ def main() -> None:
         so_comparar=args.so_comparar,
         so_caixas=args.so_caixas,
         sem_caixas=args.sem_caixas,
+        sem_nerdopedia=args.sem_nerdopedia,
         forcar_precos=args.force,
         horas_cache=args.horas,
         incluir_colecao=args.incluir_colecao,

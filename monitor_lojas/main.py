@@ -97,8 +97,8 @@ def executar_monitoramento(
             ck = chave_canonica_jogo(k)
             if ck and (ck not in pri_norm or v < pri_norm[ck]):
                 pri_norm[ck] = v
-        nomes_rank = {0: "trocas", 1: "leilões", 2: "caixas", 3: "desejos"}
-        cont = Counter(pri_norm.get(chave_canonica_jogo(j["nome"]), 4) for j in jogos_pendentes)
+        nomes_rank = {0: "trocas", 1: "leilões", 2: "caixas", 3: "desejos", 4: "nerdopedia"}
+        cont = Counter(pri_norm.get(chave_canonica_jogo(j["nome"]), 5) for j in jogos_pendentes)
         resumo_pri = ", ".join(
             f"{nomes_rank.get(r, 'restantes')}={cont[r]}"
             for r in sorted(cont.keys())

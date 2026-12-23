@@ -360,10 +360,25 @@ def montar_conteudo_email(resumo: dict) -> tuple[str, str, str]:
     ]
     if ref_nl:
         ref_nl_por_brl = 1.0 / ref_nl
-        partes_txt.append(
-            f"Referência de mercado: 1 NL ≈ {_fmt_brl(ref_nl, 2)} · "
-            f"R$ 1,00 ≈ {_fmt_num_ptbr(ref_nl_por_brl, 2)} NL"
-        )
+        fonte_ref = resumo.get("fonte_referencia_nl", "trocas_anunciadas")
+        if fonte_ref == "leiloes_encerrados":
+            qtd_j = resumo.get("qtd_jogos_ref_leilao", 0)
+            qtd_v = resumo.get("total_vendas_ref_leilao", 0)
+            partes_txt.append(
+                f"Referência real (leilões encerrados: {qtd_j} jogos / {qtd_v} vendas): "
+                f"1 NL ≈ {_fmt_brl(ref_nl, 2)} · R$ 1,00 ≈ {_fmt_num_ptbr(ref_nl_por_brl, 2)} NL"
+            )
+            if resumo.get("mediana_brl_nl_trocas"):
+                mt = resumo["mediana_brl_nl_trocas"]
+                partes_txt.append(
+                    f"Comparativo (trocas anunciadas): 1 NL ≈ {_fmt_brl(mt, 2)} · "
+                    f"R$ 1,00 ≈ {_fmt_num_ptbr(1.0 / mt, 2)} NL"
+                )
+        else:
+            partes_txt.append(
+                f"Referência de mercado (trocas anunciadas): 1 NL ≈ {_fmt_brl(ref_nl, 2)} · "
+                f"R$ 1,00 ≈ {_fmt_num_ptbr(ref_nl_por_brl, 2)} NL"
+            )
 
     partes_txt.extend(_render_secao_caixas_txt(caixas_premiadas))
 
@@ -441,6 +456,17 @@ def montar_conteudo_email(resumo: dict) -> tuple[str, str, str]:
 
     kpi_ref_brl_nl = _fmt_brl(ref_nl, 2) if ref_nl else "—"
     kpi_ref_nl_brl = f"{_fmt_num_ptbr(1.0 / ref_nl, 2)} NL" if ref_nl else "—"
+    fonte_ref = resumo.get("fonte_referencia_nl", "trocas_anunciadas")
+    sub_kpi_ref = (
+        f"leilões ({resumo.get('qtd_jogos_ref_leilao', 0)} jogos)"
+        if fonte_ref == "leiloes_encerrados" and ref_nl
+        else ("trocas" if ref_nl else "")
+    )
+    sub_kpi_html = (
+        f"<div style='font-size:10px;color:#64748b;margin-top:2px;'>{_esc(sub_kpi_ref)}</div>"
+        if sub_kpi_ref
+        else ""
+    )
 
     html_parts: list[str] = [
         "<!DOCTYPE html><html lang='pt-BR'><body style='margin:0;padding:16px;"
@@ -470,11 +496,11 @@ def montar_conteudo_email(resumo: dict) -> tuple[str, str, str]:
         "<td width='20%' style='padding:10px 10px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;'>"
         "<div style='font-size:10px;color:#475569;text-transform:uppercase;font-weight:700;'>Ref. (1 NL)</div>"
         f"<div style='font-size:19px;font-weight:700;color:#0f172a;margin-top:2px;'>{_esc(kpi_ref_brl_nl)}</div>"
-        "</td>",
+        f"{sub_kpi_html}</td>",
         "<td width='20%' style='padding:10px 10px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;'>"
         "<div style='font-size:10px;color:#475569;text-transform:uppercase;font-weight:700;'>Ref. (R$ 1)</div>"
         f"<div style='font-size:19px;font-weight:700;color:#0f172a;margin-top:2px;'>{_esc(kpi_ref_nl_brl)}</div>"
-        "</td>",
+        f"{sub_kpi_html}</td>",
         "<td width='20%' style='padding:10px 10px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;'>"
         "<div style='font-size:10px;color:#991b1b;text-transform:uppercase;font-weight:700;'>Sem preço</div>"
         f"<div style='font-size:19px;font-weight:700;color:#7f1d1d;margin-top:2px;'>{len(jogos_sem_preco)}</div>"
