@@ -1,0 +1,594 @@
+import csv
+import re
+import statistics
+import unicodedata
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Optional
+from urllib.parse import urljoin
+
+import requests
+from bs4 import BeautifulSoup
+
+try:
+    from monitor_lojas.config import (
+        CAMINHO_CSV as CAMINHO_PRECOS_CSV,
+        HEADERS,
+        LUDOPEDIA_ACCESS_TOKEN,
+    )
+    from monitor_lojas.lojas import consultar_todas_lojas_jogo
+except ImportError:
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from monitor_lojas.config import (
+        CAMINHO_CSV as CAMINHO_PRECOS_CSV,
+        HEADERS,
+        LUDOPEDIA_ACCESS_TOKEN,
+    )
+    from monitor_lojas.lojas import consultar_todas_lojas_jogo
+
+TIMEOUT_SEGUNDOS = 20
+
+BASE_DIR = Path(__file__).resolve().parent
+URL_BASE_NERDOLADA = "https://www.nerdolada.com.br"
+URL_CAIXAS_PREMIADAS = f"{URL_BASE_NERDOLADA}/caixas-premiadas"
+CAMINHO_CAIXAS_CSV = BASE_DIR / "saida" / "nerdolada_caixas.csv"
+CAMINHO_CAIXAS_RESUMO_CSV = BASE_DIR / "saida" / "nerdolada_caixas_resumo.csv"
+
+CAMPOS_CAIXAS_CSV = [
+    "caixa",
+    "slug",
+    "preco_caixa_brl",
+    "jogo",
+    "preco_jogo_brl",
+    "loja",
+    "url_jogo",
+    "abaixo_metade_caixa",
+    "url_caixa",
+]
+
+CAMPOS_CAIXAS_RESUMO_CSV = [
+    "caixa",
+    "slug",
+    "url_caixa",
+    "preco_caixa_brl",
+    "caixas_restantes",
+    "jogos_total",
+    "jogos_com_preco",
+    "jogos_sem_preco",
+    "media_brl",
+    "diferenca_media_brl",
+    "menor_jogo",
+    "menor_preco_brl",
+    "maior_jogo",
+    "maior_preco_brl",
+    "tem_jogo_extra",
+    "bonus_extras",
+    "cupons_texto",
+    "criterio_media_ok",
+    "criterio_minimo_ok",
+    "vale_a_pena",
+    "motivo_veredito",
+]
+
+_PADRAO_JOGO_EXTRA = re.compile(
+    r"(?:jogo\s+extra|caixa\s+extra|pr[eê]mio\s+extra|jogos?\s+gr[aá]tis|"
+    r"compre\s+\d+\s+(?:e\s+)?ganh|2\s+por\s+1|b[oô]nus\s+(?:de\s+)?\d+\s+jogo|"
+    r"\+\s*\d+\s+jogo\s+extra|jogo\s+de\s+b[oô]nus)",
+    re.IGNORECASE,
+)
+
+
+@dataclass
+class CaixaPremiada:
+    nome: str
+    slug: str
+    url: str
+    preco_brl: float
+    cupons_texto: str = ""
+    caixas_restantes: Optional[int] = None
+    bonus_extras: str = ""
+    tem_jogo_extra: bool = False
+    jogos: list[str] = field(default_factory=list)
+
+
+def normalizar_chave(texto: str) -> str:
+    sem_acento = (
+        unicodedata.normalize("NFKD", texto or "")
+        .encode("ascii", "ignore")
+        .decode("ascii")
+    )
+    return re.sub(r"[^a-z0-9]+", " ", sem_acento.lower()).strip()
+
+
+def _parse_preco_brl(texto: str) -> Optional[float]:
+    m = re.search(r"R\$\s*(\d+(?:\.\d{3})*(?:,\d{1,2})?)", texto or "")
+    if not m:
+        return None
+    valor_str = m.group(1).replace(".", "").replace(",", ".")
+    try:
+        return float(valor_str)
+    except ValueError:
+        return None
+
+
+def _fmt_brl_ptbr(valor: Optional[float]) -> str:
+    if valor is None:
+        return "—"
+    s = f"{valor:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    return f"R$ {s}"
+
+
+def _detectar_jogo_extra(texto: str) -> bool:
+    """
+    Identifica se há premiação garantida de jogo/caixa extra.
+    Cupons de sorteio (ex.: '1 cupom pro sorteio') NÃO contam como jogo extra garantido.
+    """
+    return bool(_PADRAO_JOGO_EXTRA.search(texto or ""))
+
+
+def _extrair_caixas_restantes(texto: str) -> Optional[int]:
+    m = re.search(r"caixas?\s+restantes?\s*:?\s*(\d+)", texto or "", re.IGNORECASE)
+    return int(m.group(1)) if m else None
+
+
+def _extrair_slug(url: str) -> str:
+    limpa = (url or "").rstrip("/").split("?")[0]
+    return limpa.rsplit("/", 1)[-1] if "/" in limpa else limpa
+
+
+def parse_listagem_caixas_html(html: str) -> list[dict]:
+    """Extrai o resumo de cada caixa na página /caixas-premiadas."""
+    soup = BeautifulSoup(html, "html.parser")
+    encontradas: list[dict] = []
+
+    for card in soup.select("div.cp-card"):
+        link_el = card.find("a", href=True)
+        href = (link_el["href"] if link_el else "").strip()
+        if not href or "/carrinho" in href:
+            continue
+        url = urljoin(URL_BASE_NERDOLADA, href)
+        slug = _extrair_slug(url)
+
+        nome = ""
+        if link_el:
+            nome_raw = " ".join(link_el.get_text(" ", strip=True).split())
+            nome = nome_raw or slug.title()
+
+        preco_el = card.select_one(".cp-card-preco")
+        preco_brl = _parse_preco_brl(preco_el.get_text(" ", strip=True) if preco_el else "")
+        if preco_brl is None:
+            preco_brl = _parse_preco_brl(card.get_text(" ", strip=True))
+        if preco_brl is None:
+            continue
+
+        cupons_el = card.select_one(".cp-card-cupons")
+        cupons_texto = (
+            " ".join(cupons_el.get_text(" ", strip=True).split()) if cupons_el else ""
+        )
+
+        card_txt = " ".join(card.get_text(" ", strip=True).split())
+        caixas_restantes = _extrair_caixas_restantes(card_txt)
+
+        premios_span = card.select_one(".cp-card-premios span")
+        jogos_preview: list[str] = []
+        if premios_span:
+            jogos_preview = [
+                p.strip()
+                for p in premios_span.get_text(" ", strip=True).split(",")
+                if p.strip()
+            ]
+
+        encontradas.append(
+            {
+                "nome": nome,
+                "slug": slug,
+                "url": url,
+                "preco_brl": preco_brl,
+                "cupons_texto": cupons_texto,
+                "caixas_restantes": caixas_restantes,
+                "jogos_preview": jogos_preview,
+            }
+        )
+
+    return encontradas
+
+
+def parse_detalhe_caixa_html(html: str, url: str = "") -> dict:
+    """Extrai detalhes completos de uma caixa (jogos, preço, cupons e bônus extras)."""
+    soup = BeautifulSoup(html, "html.parser")
+
+    jogos: list[str] = []
+    vistos: set[str] = set()
+    for card_premio in soup.select(".cp-card-premio"):
+        titulo_el = card_premio.find(attrs={"title": True})
+        if titulo_el and titulo_el.get("title"):
+            nome_jogo = " ".join(str(titulo_el["title"]).split())
+        else:
+            nome_jogo = " ".join(card_premio.get_text(" ", strip=True).split())
+        chave = normalizar_chave(nome_jogo)
+        if nome_jogo and chave not in vistos:
+            vistos.add(chave)
+            jogos.append(nome_jogo)
+
+    # Isola o bloco de conteúdo da caixa (evita ruído de header/footer/modais do site)
+    banner = soup.select_one(".cp-banner-detalhe")
+    header_box = banner.parent if banner and banner.parent else None
+    header_txt = " ".join(header_box.get_text(" ", strip=True).split()) if header_box else ""
+
+    nome = ""
+    preco_brl: Optional[float] = None
+    cupons_texto = ""
+    caixas_restantes: Optional[int] = None
+
+    if header_box:
+        for div in header_box.find_all("div", recursive=True):
+            txt = " ".join(div.get_text(" ", strip=True).split())
+            if not txt:
+                continue
+            if div.find("div"):
+                continue
+            if not nome and not txt.startswith("R$") and "cupom" not in txt.lower() and "restante" not in txt.lower():
+                nome = txt
+            elif preco_brl is None and txt.startswith("R$"):
+                preco_brl = _parse_preco_brl(txt)
+            elif "cupom" in txt.lower() or "sorteio" in txt.lower():
+                cupons_texto = txt
+            elif "restante" in txt.lower():
+                caixas_restantes = _extrair_caixas_restantes(txt)
+
+    if caixas_restantes is None:
+        caixas_restantes = _extrair_caixas_restantes(soup.get_text(" ", strip=True))
+
+    # Busca textos de bônus/extras apenas em elementos relevantes da página da caixa
+    partes_bonus: list[str] = []
+    if cupons_texto:
+        partes_bonus.append(cupons_texto)
+
+    for el in soup.find_all(["p", "div", "li"]):
+        # Ignora elementos muito grandes (containers de página inteira) ou de modais/footer
+        if el.find(["form", "table"]) or el.find_parent(["header", "footer", "nav"]):
+            continue
+        cls = " ".join(el.get("class") or []).lower()
+        if "modal" in cls or "cp-card-premio" in cls:
+            continue
+        txt = " ".join(el.get_text(" ", strip=True).split())
+        if not txt or len(txt) > 260:
+            continue
+        if el.find(["p", "div", "li"]):
+            continue
+        if _PADRAO_JOGO_EXTRA.search(txt):
+            if txt not in partes_bonus:
+                partes_bonus.append(txt)
+
+    bonus_extras = " | ".join(partes_bonus)
+    tem_jogo_extra = _detectar_jogo_extra(bonus_extras) or _detectar_jogo_extra(header_txt)
+
+    return {
+        "nome": nome,
+        "slug": _extrair_slug(url),
+        "url": url,
+        "preco_brl": preco_brl,
+        "cupons_texto": cupons_texto,
+        "caixas_restantes": caixas_restantes,
+        "bonus_extras": bonus_extras,
+        "tem_jogo_extra": tem_jogo_extra,
+        "jogos": jogos,
+    }
+
+
+def coletar_caixas_premiadas(
+    session: Optional[requests.Session] = None,
+) -> list[CaixaPremiada]:
+    """Coleta todas as caixas premiadas disponíveis na Nerdolada e seus detalhes."""
+    sess = session or requests.Session()
+    resp = sess.get(URL_CAIXAS_PREMIADAS, headers=HEADERS, timeout=TIMEOUT_SEGUNDOS)
+    resp.raise_for_status()
+    resumos = parse_listagem_caixas_html(resp.text)
+
+    caixas: list[CaixaPremiada] = []
+    for item in resumos:
+        url_det = item["url"]
+        det: dict = {}
+        try:
+            r_det = sess.get(url_det, headers=HEADERS, timeout=TIMEOUT_SEGUNDOS)
+            r_det.raise_for_status()
+            det = parse_detalhe_caixa_html(r_det.text, url=url_det)
+        except requests.RequestException as exc:
+            print(f"[CAIXAS] Aviso ao ler {url_det}: {exc}")
+
+        jogos = det.get("jogos") or item.get("jogos_preview") or []
+        caixas.append(
+            CaixaPremiada(
+                nome=det.get("nome") or item["nome"],
+                slug=det.get("slug") or item["slug"],
+                url=url_det,
+                preco_brl=det.get("preco_brl") or item["preco_brl"],
+                cupons_texto=det.get("cupons_texto") or item.get("cupons_texto", ""),
+                caixas_restantes=(
+                    det["caixas_restantes"]
+                    if det.get("caixas_restantes") is not None
+                    else item.get("caixas_restantes")
+                ),
+                bonus_extras=det.get("bonus_extras") or item.get("cupons_texto", ""),
+                tem_jogo_extra=bool(det.get("tem_jogo_extra")),
+                jogos=jogos,
+            )
+        )
+
+    return caixas
+
+
+def _carregar_precos_csv(caminho_precos: Path = CAMINHO_PRECOS_CSV) -> dict[str, dict]:
+    if not caminho_precos.exists():
+        return {}
+    mapa: dict[str, dict] = {}
+    with caminho_precos.open(encoding="utf-8", newline="") as f:
+        for row in csv.DictReader(f):
+            nome = (row.get("jogo") or "").strip()
+            preco_raw = (row.get("preco") or "").strip()
+            if not nome or not preco_raw:
+                continue
+            try:
+                preco = float(preco_raw.replace(",", "."))
+            except ValueError:
+                continue
+            if preco <= 0:
+                continue
+            mapa[normalizar_chave(nome)] = {
+                "jogo": nome,
+                "preco": preco,
+                "loja": (row.get("loja_menor_preco") or "Ludopedia").strip(),
+                "url": (row.get("url") or "").strip(),
+            }
+    return mapa
+
+
+def avaliar_caixas_premiadas(
+    caixas: list[CaixaPremiada],
+    precos_map: Optional[dict[str, dict]] = None,
+    caminho_precos: Path = CAMINHO_PRECOS_CSV,
+    consultar_faltantes: bool = True,
+    session: Optional[requests.Session] = None,
+    caminho_csv: Path = CAMINHO_CAIXAS_CSV,
+    caminho_resumo_csv: Path = CAMINHO_CAIXAS_RESUMO_CSV,
+) -> list[dict]:
+    """
+    Avalia se cada caixa premiada vale a pena com base no preço real em R$ de cada jogo:
+      1) Média de valor de todos os jogos > valor da caixa (chances iguais por padrão);
+      2) Menor jogo >= 50% do valor da caixa, a não ser que haja premiação com jogo extra.
+    """
+    mapa = dict(precos_map) if precos_map is not None else _carregar_precos_csv(caminho_precos)
+    sess = session or requests.Session()
+    resultados: list[dict] = []
+    linhas_jogos: list[dict] = []
+    linhas_resumo: list[dict] = []
+
+    for caixa in caixas:
+        itens_avaliados: list[dict] = []
+        sem_preco: list[str] = []
+
+        for nome_jogo in caixa.jogos:
+            chave = normalizar_chave(nome_jogo)
+            info = mapa.get(chave)
+
+            if info is None and consultar_faltantes:
+                try:
+                    res = consultar_todas_lojas_jogo(
+                        sess,
+                        nome_jogo,
+                    )
+                    melhor = res.menor_oferta()
+                    if melhor and melhor.preco > 0:
+                        info = {
+                            "jogo": nome_jogo,
+                            "preco": float(melhor.preco),
+                            "loja": melhor.loja,
+                            "url": melhor.url,
+                        }
+                        mapa[chave] = info
+                except Exception as exc:
+                    print(f"[CAIXAS] Falha ao consultar preço de '{nome_jogo}': {exc}")
+
+            if info is not None:
+                abaixo_metade = info["preco"] < (caixa.preco_brl / 2.0)
+                item = {
+                    "jogo": nome_jogo,
+                    "preco_brl": info["preco"],
+                    "loja": info["loja"],
+                    "url": info["url"],
+                    "abaixo_metade": abaixo_metade,
+                }
+                itens_avaliados.append(item)
+                linhas_jogos.append(
+                    {
+                        "caixa": caixa.nome,
+                        "slug": caixa.slug,
+                        "preco_caixa_brl": f"{caixa.preco_brl:.2f}",
+                        "jogo": nome_jogo,
+                        "preco_jogo_brl": f"{info['preco']:.2f}",
+                        "loja": info["loja"],
+                        "url_jogo": info["url"],
+                        "abaixo_metade_caixa": "sim" if abaixo_metade else "nao",
+                        "url_caixa": caixa.url,
+                    }
+                )
+            else:
+                sem_preco.append(nome_jogo)
+                linhas_jogos.append(
+                    {
+                        "caixa": caixa.nome,
+                        "slug": caixa.slug,
+                        "preco_caixa_brl": f"{caixa.preco_brl:.2f}",
+                        "jogo": nome_jogo,
+                        "preco_jogo_brl": "",
+                        "loja": "",
+                        "url_jogo": "",
+                        "abaixo_metade_caixa": "",
+                        "url_caixa": caixa.url,
+                    }
+                )
+
+        precos_validos = [i["preco_brl"] for i in itens_avaliados]
+        if precos_validos:
+            media_brl = statistics.mean(precos_validos)
+            diferenca_media = media_brl - caixa.preco_brl
+            menor_item = min(itens_avaliados, key=lambda i: i["preco_brl"])
+            maior_item = max(itens_avaliados, key=lambda i: i["preco_brl"])
+            menor_jogo = menor_item["jogo"]
+            menor_preco = menor_item["preco_brl"]
+            maior_jogo = maior_item["jogo"]
+            maior_preco = maior_item["preco_brl"]
+        else:
+            media_brl = None
+            diferenca_media = None
+            menor_jogo = ""
+            menor_preco = None
+            maior_jogo = ""
+            maior_preco = None
+
+        metade_caixa = caixa.preco_brl / 2.0
+        criterio_media_ok = (media_brl is not None) and (media_brl > caixa.preco_brl)
+        criterio_minimo_ok = (menor_preco is not None) and (
+            (menor_preco >= metade_caixa) or caixa.tem_jogo_extra
+        )
+        vale_a_pena = bool(criterio_media_ok and criterio_minimo_ok)
+
+        motivos: list[str] = []
+        if media_brl is None:
+            motivos.append("Sem preços disponíveis para calcular a média")
+        elif criterio_media_ok:
+            motivos.append(
+                f"Média {_fmt_brl_ptbr(media_brl)} > {_fmt_brl_ptbr(caixa.preco_brl)}"
+            )
+        else:
+            motivos.append(
+                f"Média {_fmt_brl_ptbr(media_brl)} <= {_fmt_brl_ptbr(caixa.preco_brl)}"
+            )
+
+        if menor_preco is not None:
+            if menor_preco >= metade_caixa:
+                motivos.append(
+                    f"Menor jogo ({menor_jogo}: {_fmt_brl_ptbr(menor_preco)}) >= 50% ({_fmt_brl_ptbr(metade_caixa)})"
+                )
+            elif caixa.tem_jogo_extra:
+                motivos.append(
+                    f"Menor jogo ({menor_jogo}: {_fmt_brl_ptbr(menor_preco)}) < 50%, mas há jogo extra"
+                )
+            else:
+                motivos.append(
+                    f"Menor jogo ({menor_jogo}: {_fmt_brl_ptbr(menor_preco)}) < 50% da caixa ({_fmt_brl_ptbr(metade_caixa)}) sem jogo extra"
+                )
+
+        motivo_veredito = " | ".join(motivos)
+        resultado = {
+            "caixa": caixa.nome,
+            "slug": caixa.slug,
+            "url_caixa": caixa.url,
+            "preco_caixa_brl": caixa.preco_brl,
+            "caixas_restantes": caixa.caixas_restantes,
+            "jogos_total": len(caixa.jogos),
+            "jogos_com_preco": len(itens_avaliados),
+            "jogos_sem_preco": sem_preco,
+            "media_brl": media_brl,
+            "diferenca_media_brl": diferenca_media,
+            "menor_jogo": menor_jogo,
+            "menor_preco_brl": menor_preco,
+            "maior_jogo": maior_jogo,
+            "maior_preco_brl": maior_preco,
+            "tem_jogo_extra": caixa.tem_jogo_extra,
+            "bonus_extras": caixa.bonus_extras,
+            "cupons_texto": caixa.cupons_texto,
+            "criterio_media_ok": criterio_media_ok,
+            "criterio_minimo_ok": criterio_minimo_ok,
+            "vale_a_pena": vale_a_pena,
+            "motivo_veredito": motivo_veredito,
+            "jogos_detalhe": sorted(itens_avaliados, key=lambda i: i["preco_brl"]),
+        }
+        resultados.append(resultado)
+        linhas_resumo.append(
+            {
+                "caixa": caixa.nome,
+                "slug": caixa.slug,
+                "url_caixa": caixa.url,
+                "preco_caixa_brl": f"{caixa.preco_brl:.2f}",
+                "caixas_restantes": "" if caixa.caixas_restantes is None else caixa.caixas_restantes,
+                "jogos_total": len(caixa.jogos),
+                "jogos_com_preco": len(itens_avaliados),
+                "jogos_sem_preco": len(sem_preco),
+                "media_brl": f"{media_brl:.2f}" if media_brl is not None else "",
+                "diferenca_media_brl": f"{diferenca_media:.2f}" if diferenca_media is not None else "",
+                "menor_jogo": menor_jogo,
+                "menor_preco_brl": f"{menor_preco:.2f}" if menor_preco is not None else "",
+                "maior_jogo": maior_jogo,
+                "maior_preco_brl": f"{maior_preco:.2f}" if maior_preco is not None else "",
+                "tem_jogo_extra": "sim" if caixa.tem_jogo_extra else "nao",
+                "bonus_extras": caixa.bonus_extras,
+                "cupons_texto": caixa.cupons_texto,
+                "criterio_media_ok": "sim" if criterio_media_ok else "nao",
+                "criterio_minimo_ok": "sim" if criterio_minimo_ok else "nao",
+                "vale_a_pena": "sim" if vale_a_pena else "nao",
+                "motivo_veredito": motivo_veredito,
+            }
+        )
+
+    caminho_csv.parent.mkdir(parents=True, exist_ok=True)
+    with caminho_csv.open("w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=CAMPOS_CAIXAS_CSV)
+        w.writeheader()
+        w.writerows(linhas_jogos)
+
+    caminho_resumo_csv.parent.mkdir(parents=True, exist_ok=True)
+    with caminho_resumo_csv.open("w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=CAMPOS_CAIXAS_RESUMO_CSV)
+        w.writeheader()
+        w.writerows(linhas_resumo)
+
+    return resultados
+
+
+def imprimir_resumo_caixas(resultados: list[dict]) -> None:
+    print(f"\n=== CAIXAS PREMIADAS NERDOLADA ({len(resultados)}) ===")
+    if not resultados:
+        print("  Nenhuma caixa premiada encontrada.")
+        return
+    for r in resultados:
+        status = "VALE A PENA" if r["vale_a_pena"] else "NÃO VALE"
+        print(
+            f"\n  [{status}] {r['caixa']} — {_fmt_brl_ptbr(r['preco_caixa_brl'])} "
+            f"({r['jogos_com_preco']}/{r['jogos_total']} jogos com preço)"
+        )
+        print(f"    Média: {_fmt_brl_ptbr(r['media_brl'])} | Menor: {r['menor_jogo']} ({_fmt_brl_ptbr(r['menor_preco_brl'])}) | Maior: {r['maior_jogo']} ({_fmt_brl_ptbr(r['maior_preco_brl'])})")
+        if r.get("bonus_extras"):
+            print(f"    Extras/Cupom: {r['bonus_extras']}")
+        print(f"    Veredito: {r['motivo_veredito']}")
+        if r.get("jogos_sem_preco"):
+            print(f"    Sem preço encontrado: {', '.join(r['jogos_sem_preco'])}")
+        for j in r.get("jogos_detalhe") or []:
+            marca = " [< 50%]" if j.get("abaixo_metade") else ""
+            print(f"      - {j['jogo']}: {_fmt_brl_ptbr(j['preco_brl'])} ({j['loja']}){marca}")
+
+
+def executar_analise_caixas(
+    consultar_faltantes: bool = True,
+    caminho_precos: Path = CAMINHO_PRECOS_CSV,
+) -> list[dict]:
+    sess = requests.Session()
+    caixas = coletar_caixas_premiadas(session=sess)
+    resultados = avaliar_caixas_premiadas(
+        caixas,
+        caminho_precos=caminho_precos,
+        consultar_faltantes=consultar_faltantes,
+        session=sess,
+    )
+    return resultados
+
+
+def main() -> None:
+    resultados = executar_analise_caixas()
+    imprimir_resumo_caixas(resultados)
+
+
+if __name__ == "__main__":
+    main()

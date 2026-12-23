@@ -9,6 +9,10 @@ on:
     - cron: "0 12 * * *"
   workflow_dispatch:
     inputs:
+      so_caixas:
+        description: "Executar apenas a análise de Caixas Premiadas (--so-caixas)"
+        type: boolean
+        default: false
       forcar_precos:
         description: "Forçar recoleta completa de preços nas lojas (--force)"
         type: boolean
@@ -62,7 +66,9 @@ jobs:
           EMAIL_DESTINO: ${{ secrets.EMAIL_DESTINO }}
         run: |
           ARGS="--enviar-email"
-          if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ inputs.forcar_precos }}" = "true" ]; then
+          if [ "${{ inputs.so_caixas }}" = "true" ]; then
+            ARGS="--so-caixas $ARGS"
+          elif [ "${{ github.event_name }}" = "schedule" ] || [ "${{ inputs.forcar_precos }}" = "true" ]; then
             ARGS="$ARGS --force"
           fi
           if [ "${{ inputs.somente_com_alertas }}" = "true" ]; then
@@ -82,3 +88,4 @@ jobs:
             monitor_lojas/saida/precos_lojas.csv
             monitor_trocas/saida/*.csv
             monitor_leiloes/saida/*.csv
+            monitor_caixas/saida/*.csv

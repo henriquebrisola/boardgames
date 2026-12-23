@@ -90,11 +90,147 @@ def _badge(texto: str, bg: str, fg: str) -> str:
     )
 
 
+def _render_secao_caixas_txt(caixas: list[dict]) -> list[str]:
+    linhas = [f"\n=== CAIXAS PREMIADAS NERDOLADA ({len(caixas)}) ==="]
+    if not caixas:
+        linhas.append("Nenhuma caixa premiada encontrada.")
+        return linhas
+    for c in caixas:
+        status = "VALE A PENA" if c.get("vale_a_pena") else "NÃO VALE"
+        linhas.append(
+            f"- [{status}] {c.get('caixa')}: {_fmt_brl(c.get('preco_caixa_brl'))} | "
+            f"Média: {_fmt_brl(c.get('media_brl'))} | "
+            f"Menor: {c.get('menor_jogo')} ({_fmt_brl(c.get('menor_preco_brl'))}) | "
+            f"Maior: {c.get('maior_jogo')} ({_fmt_brl(c.get('maior_preco_brl'))})"
+        )
+        if c.get("bonus_extras"):
+            linhas.append(f"  Extras/Cupom: {c['bonus_extras']}")
+        linhas.append(f"  Veredito: {c.get('motivo_veredito', '')} | {c.get('url_caixa', '')}")
+    return linhas
+
+
+def _render_secao_caixas_html(caixas: list[dict], th_style: str, td_style: str) -> str:
+    partes: list[str] = [
+        "<tr><td style='padding:16px 24px 8px;'>",
+        f"<h3 style='margin:0 0 10px;font-size:16px;color:#0f172a;'>"
+        f"Caixas Premiadas Nerdolada ({len(caixas)}) "
+        "<span style='font-size:12px;font-weight:400;color:#64748b;'>"
+        "Média &gt; preço e menor jogo &ge; 50% (ou jogo extra)</span></h3>",
+    ]
+    if not caixas:
+        partes.append(
+            "<p style='margin:0;font-size:13px;color:#64748b;'>"
+            "Nenhuma caixa premiada encontrada hoje.</p>"
+        )
+    else:
+        partes.append(
+            "<table role='presentation' width='100%' cellpadding='0' cellspacing='0' "
+            "style='border-collapse:collapse;border:1px solid #e2e8f0;border-radius:8px;overflow:hidden;'>"
+            "<thead><tr>"
+            f"<th style='{th_style}'>Status</th>"
+            f"<th style='{th_style}'>Caixa</th>"
+            f"<th style='{th_style}'>Média vs Caixa</th>"
+            f"<th style='{th_style}'>Menor / Análise</th>"
+            "</tr></thead><tbody>"
+        )
+        for idx, c in enumerate(caixas):
+            row_bg = "#ffffff" if idx % 2 == 0 else "#f8fafc"
+            if c.get("vale_a_pena"):
+                status_html = _badge("VALE A PENA", "#dcfce7", "#166534")
+            else:
+                status_html = _badge("NÃO VALE", "#fee2e2", "#991b1b")
+
+            url_caixa = c.get("url_caixa") or ""
+            nome_html = (
+                f"<a href='{_esc(url_caixa)}' style='color:#0f172a;text-decoration:none;font-weight:700;'>"
+                f"{_esc(c.get('caixa'))} &rsaquo;</a>"
+                if url_caixa
+                else f"<strong>{_esc(c.get('caixa'))}</strong>"
+            )
+            extra_html = (
+                f"<div style='font-size:11px;color:#64748b;margin-top:2px;'>"
+                f"{_esc(c['bonus_extras'])}</div>"
+                if c.get("bonus_extras")
+                else ""
+            )
+            media_str = _fmt_brl(c.get("media_brl")) if c.get("media_brl") is not None else "—"
+            preco_str = _fmt_brl(c.get("preco_caixa_brl"))
+            menor_str = (
+                f"{c.get('menor_jogo')}: {_fmt_brl(c.get('menor_preco_brl'))}"
+                if c.get("menor_preco_brl") is not None
+                else "—"
+            )
+            partes.append(
+                f"<tr style='background:{row_bg};'>"
+                f"<td style='{td_style}white-space:nowrap;'>{status_html}</td>"
+                f"<td style='{td_style}'>{nome_html}"
+                f"<div style='font-size:11px;color:#64748b;'>"
+                f"{_esc(c.get('jogos_com_preco', 0))}/{_esc(c.get('jogos_total', 0))} jogos precificados</div>"
+                f"{extra_html}</td>"
+                f"<td style='{td_style}white-space:nowrap;'>"
+                f"<div><strong>{_esc(media_str)}</strong></div>"
+                f"<div style='font-size:12px;color:#475569;'>Caixa: {_esc(preco_str)}</div></td>"
+                f"<td style='{td_style}line-height:1.4;'>"
+                f"<div style='font-size:12px;color:#0f172a;font-weight:600;'>Menor: {_esc(menor_str)}</div>"
+                f"<div style='font-size:11px;color:#475569;'>{_esc(c.get('motivo_veredito', ''))}</div>"
+                f"</td></tr>"
+            )
+        partes.append("</tbody></table>")
+    partes.append("</td></tr>")
+    return "\n".join(partes)
+
+
+def montar_conteudo_email_caixas(caixas: list[dict]) -> tuple[str, str, str]:
+    """Gera e-mail dedicado apenas à análise de Caixas Premiadas."""
+    data_str = datetime.now().strftime("%d/%m/%Y")
+    boas = sum(1 for c in caixas if c.get("vale_a_pena"))
+    assunto = (
+        f"[BoardGames] Caixas Premiadas: {boas} recomendada(s) ({data_str})"
+        if boas > 0
+        else f"[BoardGames] Caixas Premiadas: nenhuma recomendada ({data_str})"
+    )
+    txt_parts = [f"Análise de Caixas Premiadas — Nerdolada ({data_str})"]
+    txt_parts.extend(_render_secao_caixas_txt(caixas))
+    corpo_txt = "\n".join(txt_parts)
+
+    th_style = (
+        "padding:10px 12px;text-align:left;font-size:12px;text-transform:uppercase;"
+        "letter-spacing:0.4px;color:#475569;border-bottom:2px solid #cbd5e1;"
+        "background:#f1f5f9;"
+    )
+    td_style = (
+        "padding:10px 12px;font-size:13px;vertical-align:top;"
+        "border-bottom:1px solid #e2e8f0;color:#1e293b;"
+    )
+    corpo_html = "\n".join(
+        [
+            "<!DOCTYPE html><html lang='pt-BR'><body style='margin:0;padding:16px;"
+            "font-family:Arial,Helvetica,sans-serif;background:#f8fafc;color:#1e293b;'>",
+            "<table role='presentation' width='100%' cellpadding='0' cellspacing='0' "
+            "style='max-width:740px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;"
+            "border-radius:10px;overflow:hidden;'>",
+            "<tr><td style='padding:20px 24px;background:#0f172a;color:#f8fafc;'>",
+            "<div style='font-size:20px;font-weight:700;margin-bottom:4px;'>Caixas Premiadas — Nerdolada</div>",
+            f"<div style='font-size:13px;color:#cbd5e1;'>{_esc(data_str)} &bull; "
+            f"{len(caixas)} caixa(s) analisada(s) &bull; {boas} recomendada(s)</div>",
+            "</td></tr>",
+            _render_secao_caixas_html(caixas, th_style, td_style),
+            "<tr><td style='padding:16px 24px 20px;border-top:1px solid #e2e8f0;'>"
+            "<div style='font-size:12px;color:#64748b;'>"
+            "Critério: média dos jogos maior que o preço da caixa e menor jogo com pelo menos 50% "
+            "do valor da caixa (exceto quando há jogo extra garantido).</div></td></tr>",
+            "</table></body></html>",
+        ]
+    )
+    return assunto, corpo_txt, corpo_html
+
+
 def montar_conteudo_email(resumo: dict) -> tuple[str, str, str]:
     """Gera (assunto, corpo_texto, corpo_html) em pt-BR, organizado em tabelas e cards."""
     alertas_reais = list(resumo.get("alertas_reais") or [])
     alertas_nl = list(resumo.get("alertas_nerdoletas") or [])
     oportunidades_desejos = list(resumo.get("oportunidades_desejos") or [])
+    caixas_premiadas = list(resumo.get("caixas_premiadas") or [])
     linhas = resumo.get("linhas") or []
     total_alertas = len(alertas_reais) + len(alertas_nl)
     data_str = datetime.now().strftime("%d/%m/%Y")
@@ -194,6 +330,9 @@ def montar_conteudo_email(resumo: dict) -> tuple[str, str, str]:
             )
     else:
         partes_txt.append("Nenhum jogo muito barato em R$ hoje.")
+
+    if caixas_premiadas:
+        partes_txt.extend(_render_secao_caixas_txt(caixas_premiadas))
 
     partes_txt.append(f"\n=== CSV ANEXO: comparacao_unificada.csv ({len(linhas)} itens) ===")
     corpo_txt = "\n".join(partes_txt)
@@ -317,11 +456,22 @@ def montar_conteudo_email(resumo: dict) -> tuple[str, str, str]:
                 )
                 valor_html = f"<div><strong>{_esc(d['valor_nerdoletas'])} NL</strong></div>{preco_cmp}"
                 taxa_txt = _fmt_taxa_par(d)
-                alerta_badge = (
-                    _badge("BARATO!", "#dcfce7", "#166534") + "<br>"
-                    if d.get("alerta_barato")
-                    else ""
-                )
+                alerta_str = d.get("alerta_barato") or ""
+                try:
+                    brl_nl_val = (
+                        float(str(d.get("brl_por_nerdoleta")).replace(",", ".").strip())
+                        if d.get("brl_por_nerdoleta") not in (None, "")
+                        else None
+                    )
+                except ValueError:
+                    brl_nl_val = None
+
+                if "NERDOLETAS" in alerta_str:
+                    alerta_badge = _badge("BARATO EM NL", "#dcfce7", "#166534") + "<br>"
+                elif ref_nl and brl_nl_val is not None and brl_nl_val < ref_nl:
+                    alerta_badge = _badge("MELHOR EM R$", "#fef3c7", "#92400e") + "<br>"
+                else:
+                    alerta_badge = ""
                 detalhes_html = (
                     f"{alerta_badge}<span style='font-size:12px;color:#334155;'>"
                     f"{_esc(taxa_txt or '—')}</span>"
@@ -471,6 +621,9 @@ def montar_conteudo_email(resumo: dict) -> tuple[str, str, str]:
         )
     html_parts.append("</td></tr>")
 
+    if caixas_premiadas:
+        html_parts.append(_render_secao_caixas_html(caixas_premiadas, th_style, td_style))
+
     # Rodapé
     html_parts.append(
         "<tr><td style='padding:16px 24px 20px;border-top:1px solid #e2e8f0;margin-top:12px;'>"
@@ -483,22 +636,12 @@ def montar_conteudo_email(resumo: dict) -> tuple[str, str, str]:
     return assunto, corpo_txt, "\n".join(html_parts)
 
 
-def enviar_email_resumo(
-    resumo: dict,
-    caminho_csv: Optional[Path] = None,
-    somente_com_alertas: bool = False,
+def _enviar_smtp(
+    assunto: str,
+    corpo_txt: str,
+    corpo_html: str,
+    anexos: Optional[list[Path]] = None,
 ) -> bool:
-    """
-    Envia o resumo diário por e-mail via SMTP (padrão Gmail SSL porta 465).
-    Retorna True se enviou, False se foi pulado (sem alertas ou sem credenciais).
-    """
-    alertas_reais = resumo.get("alertas_reais") or []
-    alertas_nl = resumo.get("alertas_nerdoletas") or []
-    oportunidades_desejos = resumo.get("oportunidades_desejos") or []
-    if somente_com_alertas and not (alertas_reais or alertas_nl or oportunidades_desejos):
-        print("[EMAIL] Nenhum alerta detectado e --somente-com-alertas ativo (envio pulado).")
-        return False
-
     smtp_host = (os.environ.get("SMTP_HOST") or "smtp.gmail.com").strip()
     smtp_port_str = (os.environ.get("SMTP_PORT") or "465").strip()
     smtp_port = int(smtp_port_str) if smtp_port_str else 465
@@ -514,8 +657,6 @@ def enviar_email_resumo(
         return False
 
     destinatarios = [d.strip() for d in destinatarios_raw.split(",") if d.strip()]
-    assunto, corpo_txt, corpo_html = montar_conteudo_email(resumo)
-
     msg = EmailMessage()
     msg["Subject"] = assunto
     msg["From"] = smtp_user
@@ -523,14 +664,14 @@ def enviar_email_resumo(
     msg.set_content(corpo_txt)
     msg.add_alternative(corpo_html, subtype="html")
 
-    anexo = caminho_csv or resumo.get("caminho_saida")
-    if isinstance(anexo, Path) and anexo.exists():
-        msg.add_attachment(
-            anexo.read_bytes(),
-            maintype="text",
-            subtype="csv",
-            filename=anexo.name,
-        )
+    for anexo in anexos or []:
+        if isinstance(anexo, Path) and anexo.exists():
+            msg.add_attachment(
+                anexo.read_bytes(),
+                maintype="text",
+                subtype="csv",
+                filename=anexo.name,
+            )
 
     if smtp_port == 465:
         with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=30) as srv:
@@ -544,3 +685,41 @@ def enviar_email_resumo(
 
     print(f"[EMAIL] Resumo enviado para {', '.join(destinatarios)} ({assunto})")
     return True
+
+
+def enviar_email_caixas(
+    caixas: list[dict],
+    caminho_csv: Optional[Path] = None,
+    somente_com_alertas: bool = False,
+) -> bool:
+    """Envia e-mail dedicado com a análise das Caixas Premiadas."""
+    boas = [c for c in caixas if c.get("vale_a_pena")]
+    if somente_com_alertas and not boas:
+        print("[EMAIL] Nenhuma caixa recomendada e --somente-com-alertas ativo (envio pulado).")
+        return False
+    assunto, corpo_txt, corpo_html = montar_conteudo_email_caixas(caixas)
+    anexos = [caminho_csv] if isinstance(caminho_csv, Path) else []
+    return _enviar_smtp(assunto, corpo_txt, corpo_html, anexos=anexos)
+
+
+def enviar_email_resumo(
+    resumo: dict,
+    caminho_csv: Optional[Path] = None,
+    somente_com_alertas: bool = False,
+) -> bool:
+    """
+    Envia o resumo diário por e-mail via SMTP (padrão Gmail SSL porta 465).
+    Retorna True se enviou, False se foi pulado (sem alertas ou sem credenciais).
+    """
+    alertas_reais = resumo.get("alertas_reais") or []
+    alertas_nl = resumo.get("alertas_nerdoletas") or []
+    oportunidades_desejos = resumo.get("oportunidades_desejos") or []
+    caixas_boas = [c for c in (resumo.get("caixas_premiadas") or []) if c.get("vale_a_pena")]
+    if somente_com_alertas and not (alertas_reais or alertas_nl or oportunidades_desejos or caixas_boas):
+        print("[EMAIL] Nenhum alerta detectado e --somente-com-alertas ativo (envio pulado).")
+        return False
+
+    assunto, corpo_txt, corpo_html = montar_conteudo_email(resumo)
+    anexo = caminho_csv or resumo.get("caminho_saida")
+    anexos = [anexo] if isinstance(anexo, Path) else []
+    return _enviar_smtp(assunto, corpo_txt, corpo_html, anexos=anexos)

@@ -9,6 +9,7 @@ from unittest import mock
 import comparador
 import notificador
 from colecao import ludopedia_colecao as colecao
+from monitor_caixas import nerdolada_caixas
 from monitor_leiloes import nerdolada_leiloes
 from monitor_lojas import atualizar_top_jogos, coletor, lojas, parser as lp_parser
 from monitor_trocas import nerdolada_trocas
@@ -448,6 +449,20 @@ class TestNotificadorEmail(unittest.TestCase):
                     "url_menor_preco": "https://ludopedia.com.br/jogo/harmonies",
                 },
                 {
+                    "tipo": "troca",
+                    "jogo": "Azul Mini",
+                    "valor_nerdoletas": 456,
+                    "horas_restantes": "",
+                    "menor_preco_brl": "97.99",
+                    "loja_menor_preco": "Ludopedia",
+                    "brl_por_nerdoleta": "0.2149",
+                    "nerdoletas_por_brl": "4.6535",
+                    "alerta_barato": "REAIS",
+                    "motivo_alerta": "-32% vs mediana 90d (R$ 143.91)",
+                    "url_nerdolada": "https://www.nerdolada.com.br/mercado-de-trocas/999",
+                    "url_menor_preco": "https://ludopedia.com.br/jogo/azul-mini",
+                },
+                {
                     "tipo": "preco_bom",
                     "jogo": "Kariba",
                     "valor_nerdoletas": "",
@@ -465,16 +480,19 @@ class TestNotificadorEmail(unittest.TestCase):
             "linhas": [],
         }
         assunto, txt, corpo_html = notificador.montar_conteudo_email(resumo)
-        self.assertIn("2 oportunidade(s) na Lista de Desejos", assunto)
-        self.assertIn("LISTA DE DESEJOS (2)", txt)
+        self.assertIn("3 oportunidade(s) na Lista de Desejos", assunto)
+        self.assertIn("LISTA DE DESEJOS (3)", txt)
         self.assertIn("Harmonies", txt)
+        self.assertIn("Azul Mini", txt)
         self.assertIn("Kariba", txt)
-        self.assertIn("Lista de Desejos (2)", corpo_html)
+        self.assertIn("Lista de Desejos (3)", corpo_html)
         self.assertIn("LEILÃO", corpo_html)
+        self.assertIn("BARATO EM NL", corpo_html)
+        self.assertIn("MELHOR EM R$", corpo_html)
         self.assertIn("PREÇO BOM", corpo_html)
         self.assertIn("Expira em 10h30", corpo_html)
         self.assertLess(
-            corpo_html.index("Lista de Desejos (2)"),
+            corpo_html.index("Lista de Desejos (3)"),
             corpo_html.index("Muito barato em Nerdoletas"),
         )
 
@@ -514,6 +532,107 @@ class TestAtualizarTopJogos(unittest.TestCase):
             self.assertEqual(len(lista), 3)
             self.assertEqual(lista[0], {"nome": "Meu Jogo Custom", "url": "https://ex.com"})
             self.assertIn("Brass: Birmingham", jogos_path.read_text(encoding="utf-8"))
+
+
+class TestCaixasPremiadas(unittest.TestCase):
+    def test_parse_listagem_e_detalhe_caixa(self):
+        html_list = """
+        <div class="cp-card">
+          <a href="/caixas-premiadas/bronze"><div>Caixa Épica</div></a>
+          <div class="cp-card-preco">R$ 100</div>
+          <div class="cp-card-cupons">1 cupom pro sorteio</div>
+          <div>Caixas restantes: 11</div>
+          <div class="cp-card-premios"><span>Luthier, Scout, Ouch!</span></div>
+        </div>
+        """
+        lista = nerdolada_caixas.parse_listagem_caixas_html(html_list)
+        self.assertEqual(len(lista), 1)
+        self.assertEqual(lista[0]["nome"], "Caixa Épica")
+        self.assertEqual(lista[0]["preco_brl"], 100.0)
+        self.assertEqual(lista[0]["caixas_restantes"], 11)
+        self.assertEqual(lista[0]["jogos_preview"], ["Luthier", "Scout", "Ouch!"])
+
+        html_det = """
+        <div>
+          <div>
+            <div class="cp-banner-detalhe"></div>
+            <div>
+              <div>Caixa Épica</div>
+              <div>R$ 100</div>
+              <div>1 Cupom para o Sorteio do Terra do Sol</div>
+              <div>Caixas restantes: 11</div>
+            </div>
+          </div>
+          <div class="cp-card-premio"><div title="Luthier">Luthier</div></div>
+          <div class="cp-card-premio"><div title="Ouch!">Ouch!</div></div>
+        </div>
+        """
+        det = nerdolada_caixas.parse_detalhe_caixa_html(
+            html_det, url="https://www.nerdolada.com.br/caixas-premiadas/bronze"
+        )
+        self.assertEqual(det["jogos"], ["Luthier", "Ouch!"])
+        self.assertFalse(det["tem_jogo_extra"])
+
+    def test_avaliar_criterios_caixa_premiada(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            precos_map = {
+                "jogo caro": {"jogo": "Jogo Caro", "preco": 300.0, "loja": "Loja A", "url": "u1"},
+                "jogo medio": {"jogo": "Jogo Medio", "preco": 80.0, "loja": "Loja B", "url": "u2"},
+                "jogo barato": {"jogo": "Jogo Barato", "preco": 30.0, "loja": "Loja C", "url": "u3"},
+            }
+            caixas = [
+                nerdolada_caixas.CaixaPremiada(
+                    nome="Boa Sem Barato",
+                    slug="boa",
+                    url="https://ex/boa",
+                    preco_brl=100.0,
+                    jogos=["Jogo Caro", "Jogo Medio"],
+                    tem_jogo_extra=False,
+                ),
+                nerdolada_caixas.CaixaPremiada(
+                    nome="Ruim Menor Metade",
+                    slug="ruim-min",
+                    url="https://ex/ruim-min",
+                    preco_brl=100.0,
+                    jogos=["Jogo Caro", "Jogo Barato"],
+                    tem_jogo_extra=False,
+                ),
+                nerdolada_caixas.CaixaPremiada(
+                    nome="Boa Com Extra",
+                    slug="boa-extra",
+                    url="https://ex/boa-extra",
+                    preco_brl=100.0,
+                    jogos=["Jogo Caro", "Jogo Barato"],
+                    tem_jogo_extra=True,
+                ),
+                nerdolada_caixas.CaixaPremiada(
+                    nome="Ruim Media Baixa",
+                    slug="ruim-media",
+                    url="https://ex/ruim-media",
+                    preco_brl=100.0,
+                    jogos=["Jogo Medio"],
+                    tem_jogo_extra=True,
+                ),
+            ]
+            res = nerdolada_caixas.avaliar_caixas_premiadas(
+                caixas,
+                precos_map=precos_map,
+                consultar_faltantes=False,
+                caminho_csv=tmp_path / "caixas.csv",
+                caminho_resumo_csv=tmp_path / "resumo.csv",
+            )
+            por_slug = {r["slug"]: r for r in res}
+            self.assertTrue(por_slug["boa"]["vale_a_pena"])
+            self.assertFalse(por_slug["ruim-min"]["vale_a_pena"])
+            self.assertTrue(por_slug["boa-extra"]["vale_a_pena"])
+            self.assertFalse(por_slug["ruim-media"]["vale_a_pena"])
+
+            assunto, txt, corpo_html = notificador.montar_conteudo_email_caixas(res)
+            self.assertIn("2 recomendada(s)", assunto)
+            self.assertIn("VALE A PENA", corpo_html)
+            self.assertIn("NÃO VALE", corpo_html)
+            self.assertIn("Ruim Menor Metade", txt)
 
 
 if __name__ == "__main__":

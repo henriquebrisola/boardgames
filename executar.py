@@ -6,15 +6,22 @@ from comparador import (
     imprimir_resumo_unificado,
     sincronizar_jogos_py,
 )
+from monitor_caixas.nerdolada_caixas import (
+    CAMINHO_CAIXAS_CSV,
+    executar_analise_caixas,
+    imprimir_resumo_caixas,
+)
 from monitor_leiloes.nerdolada_leiloes import executar_coleta_leiloes
 from monitor_lojas.config import LUDOPEDIA_ACCESS_TOKEN, MAX_WORKERS
 from monitor_lojas.main import executar_monitoramento
 from monitor_trocas.nerdolada_trocas import executar_coleta_trocas
-from notificador import enviar_email_resumo
+from notificador import enviar_email_caixas, enviar_email_resumo
 
 
 def executar_tudo(
     so_comparar: bool = False,
+    so_caixas: bool = False,
+    sem_caixas: bool = False,
     forcar_precos: bool = False,
     horas_cache: float = 24.0,
     incluir_colecao: bool = False,
@@ -25,6 +32,17 @@ def executar_tudo(
     somente_com_alertas: bool = False,
     max_workers: int = MAX_WORKERS,
 ) -> dict:
+    if so_caixas:
+        caixas = executar_analise_caixas(consultar_faltantes=True)
+        imprimir_resumo_caixas(caixas)
+        if enviar_email:
+            enviar_email_caixas(
+                caixas,
+                caminho_csv=CAMINHO_CAIXAS_CSV,
+                somente_com_alertas=somente_com_alertas,
+            )
+        return {"caixas_premiadas": caixas}
+
     if not so_comparar:
         nomes_desejos: list[str] = []
         if LUDOPEDIA_ACCESS_TOKEN:
@@ -68,6 +86,14 @@ def executar_tudo(
     )
     imprimir_resumo_unificado(resumo)
 
+    if not sem_caixas and not so_comparar:
+        try:
+            caixas = executar_analise_caixas(consultar_faltantes=True)
+            resumo["caixas_premiadas"] = caixas
+            imprimir_resumo_caixas(caixas)
+        except Exception as exc:
+            print(f"[AVISO] Falha ao analisar caixas premiadas: {exc}")
+
     if enviar_email:
         enviar_email_resumo(
             resumo,
@@ -86,6 +112,16 @@ def main() -> None:
         "--so-comparar",
         action="store_true",
         help="Não faz novas coletas online; apenas gera a comparação unificada com os CSVs atuais.",
+    )
+    parser.add_argument(
+        "--so-caixas",
+        action="store_true",
+        help="Executa apenas a análise das Caixas Premiadas da Nerdolada.",
+    )
+    parser.add_argument(
+        "--sem-caixas",
+        action="store_true",
+        help="Pula a análise das Caixas Premiadas na execução completa.",
     )
     parser.add_argument(
         "--force",
@@ -139,6 +175,8 @@ def main() -> None:
 
     executar_tudo(
         so_comparar=args.so_comparar,
+        so_caixas=args.so_caixas,
+        sem_caixas=args.sem_caixas,
         forcar_precos=args.force,
         horas_cache=args.horas,
         incluir_colecao=args.incluir_colecao,
