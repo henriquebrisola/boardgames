@@ -94,6 +94,7 @@ class CaixaPremiada:
     bonus_extras: str = ""
     tem_jogo_extra: bool = False
     jogos: list[str] = field(default_factory=list)
+    grupos_alacarte: list[dict] = field(default_factory=list)
 
 
 def _parse_preco_brl(texto: str) -> Optional[float]:
@@ -195,16 +196,61 @@ def parse_detalhe_caixa_html(html: str, url: str = "") -> dict:
 
     jogos: list[str] = []
     vistos: set[str] = set()
-    for card_premio in soup.select(".cp-card-premio"):
-        titulo_el = card_premio.find(attrs={"title": True})
-        if titulo_el and titulo_el.get("title"):
-            nome_jogo = " ".join(str(titulo_el["title"]).split())
-        else:
-            nome_jogo = " ".join(card_premio.get_text(" ", strip=True).split())
-        chave = normalizar_chave(nome_jogo)
-        if nome_jogo and chave not in vistos:
-            vistos.add(chave)
-            jogos.append(nome_jogo)
+    grupos_alacarte: list[dict] = []
+
+    # Caixas À La Carte possuem form#montar com grupos (.cp-al-cont[data-grupo][data-max])
+    form_montar = soup.find("form", id="montar")
+    if form_montar:
+        for cont in form_montar.select(".cp-al-cont[data-grupo][data-max]"):
+            nome_grupo = " ".join(str(cont.get("data-grupo") or "").split())
+            try:
+                max_esc = int(cont.get("data-max") or 0)
+            except ValueError:
+                max_esc = 0
+            if not nome_grupo or max_esc <= 0:
+                continue
+
+            jogos_grupo: list[str] = []
+            vistos_grupo: set[str] = set()
+            for inp in form_montar.select(f'input[data-grupo="{nome_grupo}"]'):
+                if inp.get("data-esgotado"):
+                    continue
+                lbl = inp.parent
+                nm_el = lbl.select_one(".cp-al-box [title]") if lbl else None
+                if nm_el and nm_el.get("title"):
+                    nome_jogo = " ".join(str(nm_el["title"]).split())
+                else:
+                    nome_jogo = " ".join((lbl.get_text(" ", strip=True) if lbl else "").split())
+                if not nome_jogo:
+                    continue
+                ch = normalizar_chave(nome_jogo)
+                if ch not in vistos_grupo:
+                    vistos_grupo.add(ch)
+                    jogos_grupo.append(nome_jogo)
+                if ch not in vistos:
+                    vistos.add(ch)
+                    jogos.append(nome_jogo)
+
+            if jogos_grupo:
+                grupos_alacarte.append(
+                    {
+                        "grupo": nome_grupo,
+                        "max_escolhas": max_esc,
+                        "jogos": jogos_grupo,
+                    }
+                )
+
+    if not jogos:
+        for card_premio in soup.select(".cp-card-premio"):
+            titulo_el = card_premio.find(attrs={"title": True})
+            if titulo_el and titulo_el.get("title"):
+                nome_jogo = " ".join(str(titulo_el["title"]).split())
+            else:
+                nome_jogo = " ".join(card_premio.get_text(" ", strip=True).split())
+            chave = normalizar_chave(nome_jogo)
+            if nome_jogo and chave not in vistos:
+                vistos.add(chave)
+                jogos.append(nome_jogo)
 
     # Isola o bloco de conteúdo da caixa (evita ruído de header/footer/modais do site)
     banner = soup.select_one(".cp-banner-detalhe")
@@ -269,6 +315,7 @@ def parse_detalhe_caixa_html(html: str, url: str = "") -> dict:
         "bonus_extras": bonus_extras,
         "tem_jogo_extra": tem_jogo_extra,
         "jogos": jogos,
+        "grupos_alacarte": grupos_alacarte,
     }
 
 
@@ -308,6 +355,7 @@ def coletar_caixas_premiadas(
                 bonus_extras=det.get("bonus_extras") or item.get("cupons_texto", ""),
                 tem_jogo_extra=bool(det.get("tem_jogo_extra")),
                 jogos=jogos,
+                grupos_alacarte=det.get("grupos_alacarte") or [],
             )
         )
 
@@ -497,12 +545,41 @@ def avaliar_caixas_premiadas(
                     }
                 )
 
-        precos_validos = [i["preco_brl"] for i in itens_avaliados]
+        eh_alacarte = bool(caixa.grupos_alacarte)
+        itens_por_chave: dict[str, dict] = {
+            normalizar_chave(i["jogo"]): i for i in itens_avaliados
+        }
+        melhor_selecao: list[dict] = []
+        if eh_alacarte:
+            itens_para_calculo: list[dict] = []
+            for grp in caixa.grupos_alacarte:
+                cands_grp = []
+                for nj in grp["jogos"]:
+                    it = itens_por_chave.get(normalizar_chave(nj))
+                    if it is not None:
+                        cands_grp.append(it)
+                cands_grp.sort(key=lambda x: -x["preco_brl"])
+                escolhidos = cands_grp[: int(grp["max_escolhas"])]
+                itens_para_calculo.extend(escolhidos)
+                melhor_selecao.append(
+                    {
+                        "grupo": grp["grupo"],
+                        "max_escolhas": int(grp["max_escolhas"]),
+                        "escolhidos": [
+                            {"jogo": e["jogo"], "preco_brl": e["preco_brl"], "loja": e["loja"]}
+                            for e in escolhidos
+                        ],
+                    }
+                )
+        else:
+            itens_para_calculo = itens_avaliados
+
+        precos_validos = [i["preco_brl"] for i in itens_para_calculo]
         if precos_validos:
             media_brl = statistics.mean(precos_validos)
             diferenca_media = media_brl - caixa.preco_brl
-            menor_item = min(itens_avaliados, key=lambda i: i["preco_brl"])
-            maior_item = max(itens_avaliados, key=lambda i: i["preco_brl"])
+            menor_item = min(itens_para_calculo, key=lambda i: i["preco_brl"])
+            maior_item = max(itens_para_calculo, key=lambda i: i["preco_brl"])
             menor_jogo = menor_item["jogo"]
             menor_preco = menor_item["preco_brl"]
             maior_jogo = maior_item["jogo"]
@@ -565,7 +642,9 @@ def avaliar_caixas_premiadas(
             "criterio_minimo_ok": criterio_minimo_ok,
             "vale_a_pena": vale_a_pena,
             "motivo_veredito": motivo_veredito,
-            "jogos_detalhe": sorted(itens_avaliados, key=lambda i: i["preco_brl"]),
+            "eh_alacarte": eh_alacarte,
+            "melhor_selecao": melhor_selecao,
+            "jogos_detalhe": sorted(itens_para_calculo, key=lambda i: i["preco_brl"]),
         }
         resultados.append(resultado)
         linhas_resumo.append(
@@ -624,6 +703,14 @@ def imprimir_resumo_caixas(resultados: list[dict]) -> None:
         if r.get("bonus_extras"):
             print(f"    Extras/Cupom: {r['bonus_extras']}")
         print(f"    Veredito: {r['motivo_veredito']}")
+        if r.get("eh_alacarte") and r.get("melhor_selecao"):
+            print("    Melhor seleção possível (À La Carte):")
+            for grp in r["melhor_selecao"]:
+                nomes_g = ", ".join(
+                    f"{e['jogo']} ({_fmt_brl_ptbr(e['preco_brl'])})"
+                    for e in grp["escolhidos"]
+                )
+                print(f"      [{grp['grupo']} — top {grp['max_escolhas']}]: {nomes_g}")
         if r.get("jogos_sem_preco"):
             print(f"    Sem preço encontrado: {', '.join(r['jogos_sem_preco'])}")
         for j in r.get("jogos_detalhe") or []:

@@ -107,6 +107,14 @@ def _render_secao_caixas_txt(caixas: list[dict]) -> list[str]:
         )
         if c.get("bonus_extras"):
             linhas.append(f"  Extras/Cupom: {c['bonus_extras']}")
+        if c.get("eh_alacarte") and c.get("melhor_selecao"):
+            linhas.append("  Melhor caixa possível (À La Carte):")
+            for grp in c["melhor_selecao"]:
+                escolhas = ", ".join(
+                    f"{e['jogo']} ({_fmt_brl(e['preco_brl'])})"
+                    for e in grp.get("escolhidos") or []
+                )
+                linhas.append(f"    - {grp['grupo']} ({grp['max_escolhas']}): {escolhas}")
         linhas.append(f"  Veredito: {c.get('motivo_veredito', '')} | {c.get('url_caixa', '')}")
     return linhas
 
@@ -281,6 +289,12 @@ def _render_secao_caixas_html(caixas: list[dict], th_style: str, td_style: str) 
                 status_html = _badge("VALE A PENA", "#dcfce7", "#166534")
             else:
                 status_html = _badge("NÃO VALE", "#fee2e2", "#991b1b")
+            if c.get("eh_alacarte"):
+                status_html += (
+                    "<div style='margin-top:4px;'>"
+                    + _badge("À LA CARTE", "#e0e7ff", "#3730a3")
+                    + "</div>"
+                )
 
             url_caixa = c.get("url_caixa") or ""
             nome_html = (
@@ -317,6 +331,23 @@ def _render_secao_caixas_html(caixas: list[dict], th_style: str, td_style: str) 
                 f"<div style='font-size:11px;color:#475569;'>{_esc(c.get('motivo_veredito', ''))}</div>"
                 f"</td></tr>"
             )
+            if c.get("eh_alacarte") and c.get("melhor_selecao"):
+                grp_linhas = []
+                for grp in c["melhor_selecao"]:
+                    nomes_g = ", ".join(
+                        f"{_esc(e['jogo'])} ({_esc(_fmt_brl(e['preco_brl']))})"
+                        for e in grp.get("escolhidos") or []
+                    )
+                    grp_linhas.append(
+                        f"<strong>{_esc(grp['grupo'])} ({_esc(grp['max_escolhas'])}):</strong> {nomes_g}"
+                    )
+                partes.append(
+                    f"<tr style='background:{row_bg};'>"
+                    f"<td colspan='4' style='padding:6px 12px 12px;font-size:11px;color:#475569;"
+                    f"border-bottom:1px solid #e2e8f0;line-height:1.5;'>"
+                    f"<strong style='color:#3730a3;'>Melhor caixa possível:</strong> "
+                    f"{'<br>'.join(grp_linhas)}</td></tr>"
+                )
         partes.append("</tbody></table>")
     partes.append("</td></tr>")
     return "\n".join(partes)

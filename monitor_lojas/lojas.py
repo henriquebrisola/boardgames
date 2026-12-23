@@ -808,12 +808,18 @@ def parse_mesadorudi_html(
     oferta_ml: Optional[OfertaLoja] = None
     outra_loja: Optional[OfertaLoja] = None
 
+    # Extrai média histórica primeiro para descartar ofertas obviamente erradas (ex.: acessório a -88%)
+    texto_pagina = normalizar_texto(soup.get_text(" ", strip=True))
+    m_med = re.search(r"m[eé]dia\s+(R\$\s*[\d.,]+)", texto_pagina, re.IGNORECASE)
+    media_hist = parse_preco_brl(m_med.group(1)) if m_med else None
+    piso_valido = (media_hist * 0.30) if (media_hist and media_hist > 0) else 0.0
+
     # Bloco dedicado da Amazon
     caixa_amz = soup.select_one(".caixa-amazon")
     if caixa_amz:
         el_preco = caixa_amz.select_one(".caixa-amazon-preco b, .caixa-amazon-preco")
         preco = parse_preco_brl(el_preco.get_text(" ", strip=True)) if el_preco else None
-        if preco and preco > 0:
+        if preco and preco > 0 and preco >= piso_valido:
             a_amz = caixa_amz.find("a", href=True)
             url_amz = urljoin(url_jogo, a_amz["href"]) if a_amz else url_jogo
             oferta_amz = OfertaLoja(
@@ -847,7 +853,7 @@ def parse_mesadorudi_html(
             # Pega o primeiro preço (PIX / preço principal) antes do <small> de cartão
             m_preco = re.search(r"R\$\s*[\d.,]+", td_preco.get_text(" ", strip=True))
             preco = parse_preco_brl(m_preco.group(0)) if m_preco else None
-            if preco is None or preco <= 0:
+            if preco is None or preco <= 0 or preco < piso_valido:
                 continue
 
             link_ir = tr.select_one("td.c-ir a[href]") or tr.find("a", href=True)
@@ -870,10 +876,6 @@ def parse_mesadorudi_html(
             else:
                 if outra_loja is None or cand.preco < outra_loja.preco:
                     outra_loja = cand
-
-    texto_pagina = normalizar_texto(soup.get_text(" ", strip=True))
-    m_med = re.search(r"m[eé]dia\s+(R\$\s*[\d.,]+)", texto_pagina, re.IGNORECASE)
-    media_hist = parse_preco_brl(m_med.group(1)) if m_med else None
 
     return oferta_amz, oferta_ml, outra_loja, media_hist
 

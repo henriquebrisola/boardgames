@@ -212,8 +212,8 @@ class TestMultiLojaExtractors(unittest.TestCase):
           <h1>Everdell</h1>
           <p>média R$ 432,16</p>
           <div class="caixa-amazon">
-            <div class="caixa-amazon-preco"><b>R$ 461,69</b><s>R$ 499,99</s></div>
-            <a href="/ir/20290?de=/everdell">Comprar na Amazon</a>
+            <div class="caixa-amazon-preco"><b>R$ 28,99</b><s>R$ 499,99</s></div>
+            <a href="/ir/bogus?de=/everdell">Comprar na Amazon</a>
           </div>
           <table>
             <tr class="melhor">
@@ -240,8 +240,7 @@ class TestMultiLojaExtractors(unittest.TestCase):
         </body></html>
         """
         amz, ml, outra, media = lojas.parse_mesadorudi_html(html, "https://mesadorudi.com.br/everdell")
-        self.assertIsNotNone(amz)
-        self.assertEqual(amz.preco, 461.69)
+        self.assertIsNone(amz)  # R$ 28,99 < 30% da média (R$ 432,16) -> descartado!
         self.assertIsNotNone(ml)
         self.assertEqual(ml.loja, "Mercado Livre")
         self.assertEqual(ml.preco, 525.99)
@@ -982,6 +981,58 @@ class TestCaixasPremiadas(unittest.TestCase):
             precos = {j["jogo"]: j["preco_brl"] for j in res[0]["jogos_detalhe"]}
             self.assertEqual(precos["Luthier"], 572.05)
             self.assertEqual(precos["Got Five!"], 173.05)
+
+    def test_alacarte_escolhe_jogos_mais_valiosos_por_grupo(self):
+        html_al = """
+        <html><body>
+          <div class="cp-banner-detalhe"></div>
+          <form id="montar">
+            <div><span class="cp-al-cont" data-grupo="Jogos Grandes" data-max="1">0/1</span></div>
+            <label><input type="checkbox" data-grupo="Jogos Grandes"><div class="cp-al-box"><div title="Grande Caro">Grande Caro</div></div></label>
+            <label><input type="checkbox" data-grupo="Jogos Grandes"><div class="cp-al-box"><div title="Grande Barato">Grande Barato</div></div></label>
+            <label><input type="checkbox" data-grupo="Jogos Grandes" data-esgotado="1"><div class="cp-al-box"><div title="Grande Esgotado">Grande Esgotado</div></div></label>
+            <div><span class="cp-al-cont" data-grupo="Jogos Pequenos" data-max="1">0/1</span></div>
+            <label><input type="checkbox" data-grupo="Jogos Pequenos"><div class="cp-al-box"><div title="Pequeno Ok">Pequeno Ok</div></div></label>
+            <label><input type="checkbox" data-grupo="Jogos Pequenos"><div class="cp-al-box"><div title="Pequeno Muito Barato">Pequeno Muito Barato</div></div></label>
+          </form>
+        </body></html>
+        """
+        det = nerdolada_caixas.parse_detalhe_caixa_html(
+            html_al, url="https://www.nerdolada.com.br/caixas-premiadas/custom-a-la-carte-de-100"
+        )
+        self.assertEqual(len(det["grupos_alacarte"]), 2)
+        self.assertEqual(det["grupos_alacarte"][0]["jogos"], ["Grande Caro", "Grande Barato"])
+
+        caixa = nerdolada_caixas.CaixaPremiada(
+            nome="À La Carte de 100",
+            slug="custom-a-la-carte-de-100",
+            url="https://www.nerdolada.com.br/caixas-premiadas/custom-a-la-carte-de-100",
+            preco_brl=100.0,
+            jogos=det["jogos"],
+            grupos_alacarte=det["grupos_alacarte"],
+        )
+        precos_map = {
+            "grande caro": {"jogo": "Grande Caro", "preco": 500.0, "loja": "L1", "url": "u1"},
+            "grande barato": {"jogo": "Grande Barato", "preco": 200.0, "loja": "L2", "url": "u2"},
+            "pequeno ok": {"jogo": "Pequeno Ok", "preco": 60.0, "loja": "L3", "url": "u3"},
+            "pequeno muito barato": {"jogo": "Pequeno Muito Barato", "preco": 20.0, "loja": "L4", "url": "u4"},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            res = nerdolada_caixas.avaliar_caixas_premiadas(
+                [caixa],
+                precos_map=precos_map,
+                consultar_faltantes=False,
+                caminho_csv=Path(tmp) / "c.csv",
+                caminho_resumo_csv=Path(tmp) / "r.csv",
+            )
+        self.assertTrue(res[0]["eh_alacarte"])
+        self.assertTrue(res[0]["vale_a_pena"])  # média (500+60)/2 = 280 > 100 e menor = 60 >= 50
+        self.assertEqual(res[0]["menor_jogo"], "Pequeno Ok")
+        self.assertEqual(res[0]["maior_jogo"], "Grande Caro")
+        _, txt, corpo_html = notificador.montar_conteudo_email_caixas(res)
+        self.assertIn("À LA CARTE", corpo_html)
+        self.assertIn("Melhor caixa possível", corpo_html)
+        self.assertIn("Grande Caro", txt)
 
 
 class TestNerdopediaLeiloes(unittest.TestCase):
