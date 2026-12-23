@@ -67,6 +67,7 @@ jobs:
           MELI_CLIENT_SECRET: ${{ secrets.MELI_CLIENT_SECRET }}
           MELI_REDIRECT_URI: ${{ secrets.MELI_REDIRECT_URI }}
           MELI_REFRESH_TOKEN: ${{ secrets.MELI_REFRESH_TOKEN }}
+          SERPAPI_KEY: ${{ secrets.SERPAPI_KEY }}
           SMTP_HOST: ${{ secrets.SMTP_HOST }}
           SMTP_PORT: ${{ secrets.SMTP_PORT }}
           SMTP_USER: ${{ secrets.SMTP_USER }}

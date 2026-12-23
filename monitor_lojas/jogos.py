@@ -1070,4 +1070,8 @@ JOGOS: list[ItemJogo] = [
     {"nome": 'Bandido', "url": None},
     {"nome": 'Caper: Europe', "url": None},
     {"nome": 'Fábula & Fama', "url": None},
+    {"nome": 'Puerto Rico 1897: Edição Básica', "url": None},
+    {"nome": 'Cities', "url": None},
+    {"nome": 'Exploding Kittens: Zombie Kittens', "url": None},
+    {"nome": 'Fritanga', "url": None},
 ]

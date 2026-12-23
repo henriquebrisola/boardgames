@@ -35,6 +35,11 @@ MELI_REDIRECT_URI: str = os.environ.get("MELI_REDIRECT_URI", "https://localhost"
 MELI_REFRESH_TOKEN: str = os.environ.get("MELI_REFRESH_TOKEN", "").strip()
 MELI_ACCESS_TOKEN: str = os.environ.get("MELI_ACCESS_TOKEN", "").strip()
 
+# Chave opcional da SerpApi (Google Shopping BR) — usada como fallback para jogos sem preço
+SERPAPI_KEY: str = (
+    os.environ.get("SERPAPI_KEY", "") or os.environ.get("SERPAPI_API_KEY", "")
+).strip()
+
 # Fallback para Playwright caso não haja ACCESS_TOKEN da API da Ludopedia
 USAR_PLAYWRIGHT: bool = True
 

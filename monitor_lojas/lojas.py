@@ -22,6 +22,7 @@ try:
         MELI_CLIENT_ID,
         MELI_CLIENT_SECRET,
         ORDENACAO_LOJA,
+        SERPAPI_KEY,
     )
     from .meli_auth import obter_token_meli
     from .parser import (
@@ -45,6 +46,7 @@ except ImportError:
         MELI_CLIENT_ID,
         MELI_CLIENT_SECRET,
         ORDENACAO_LOJA,
+        SERPAPI_KEY,
     )
     from meli_auth import obter_token_meli
     from parser import (
@@ -66,6 +68,24 @@ URL_MELI_API_SEARCH = "https://api.mercadolibre.com/sites/MLB/search"
 MELI_CATEGORY_BOARDGAMES = "MLB432988"  # Jogos de Tabuleiro e Cartas
 URL_BUSCAPE_BUSCA = "https://www.buscape.com.br/search"
 URL_QUADRADOAOCUBO_BUSCA = "https://www.quadradoaocubo.com.br/loja/busca.php"
+URL_FACILSHOPPING_BUSCA = "https://www.facilshopping.com.br/search/"
+URL_SERPAPI_SEARCH = "https://serpapi.com/search.json"
+
+FONTES_EXTERNAS_IGNORADAS_SERPAPI = (
+    "ebay",
+    "desertcart",
+    "czechmovie",
+    "ubuy",
+)
+
+_serpapi_lock = threading.Lock()
+_serpapi_bloqueado = False
+
+
+def resetar_estado_serpapi() -> None:
+    global _serpapi_bloqueado
+    with _serpapi_lock:
+        _serpapi_bloqueado = False
 
 CATEGORIAS_BUSCAPE_IGNORADAS = (
     "/suplementos/",
@@ -980,6 +1000,208 @@ def consultar_mercadolivre_api(
         return None
 
 
+def parse_facilshopping_html(
+    html: str, nome_jogo: str, url_busca: str = URL_FACILSHOPPING_BUSCA
+) -> Optional[OfertaLoja]:
+    """Extrai a menor oferta válida de jogo base disponível na loja Fácil Shopping (Nuvemshop)."""
+    soup = BeautifulSoup(html, "html.parser")
+    melhor: Optional[OfertaLoja] = None
+    nome_busca = nome_canonico_jogo(nome_jogo)
+
+    for card in soup.select(".js-item-product"):
+        texto_card = normalizar_texto(card.get_text(" ", strip=True))
+        texto_norm = normalizar_chave(texto_card)
+        if not texto_norm:
+            continue
+        if any(k in texto_norm for k in ("sem estoque", "esgotado", "indisponivel")):
+            continue
+
+        el_tit = card.select_one(".js-item-name, [itemprop='name'], h2, h3")
+        titulo = normalizar_texto(el_tit.get_text(" ", strip=True)) if el_tit else ""
+        if not titulo:
+            continue
+
+        if (
+            motivo_rejeicao_jogo_base(nome_jogo, titulo, "") is not None
+            and motivo_rejeicao_jogo_base(nome_busca, titulo, "") is not None
+        ):
+            continue
+
+        el_preco = card.select_one(".js-price-display, [itemprop='price'], .item-price")
+        preco_raw = el_preco.get_text(" ", strip=True) if el_preco else texto_card
+        preco = parse_preco_brl(preco_raw)
+        if preco is None or preco <= 0:
+            continue
+
+        el_link = card.find("a", href=True)
+        href = (el_link.get("href") or "").strip() if el_link else ""
+        url_final = urljoin(url_busca, href) if href else url_busca
+
+        cand = OfertaLoja(
+            loja="Fácil Shopping",
+            preco=preco,
+            condicao="novo",
+            titulo=titulo,
+            url=url_final,
+        )
+        if melhor is None or cand.preco < melhor.preco:
+            melhor = cand
+
+    return melhor
+
+
+def consultar_facilshopping(
+    session: requests.Session, nome_jogo: str
+) -> Optional[OfertaLoja]:
+    try:
+        termo = nome_canonico_jogo(nome_jogo)
+        resp = session.get(
+            URL_FACILSHOPPING_BUSCA,
+            params={"q": termo},
+            headers=HEADERS,
+            timeout=20,
+        )
+        if resp.status_code != 200:
+            return None
+        return parse_facilshopping_html(resp.text, nome_jogo, resp.url)
+    except requests.RequestException:
+        return None
+
+
+def parse_serpapi_shopping_json(
+    payload: dict, nome_jogo: str
+) -> tuple[Optional[OfertaLoja], Optional[OfertaLoja], Optional[OfertaLoja]]:
+    """
+    Extrai ofertas brasileiras do JSON de Google Shopping da SerpApi, separando:
+      (oferta_amazon, oferta_mercadolivre, menor_outra_loja).
+    """
+    oferta_amz: Optional[OfertaLoja] = None
+    oferta_ml: Optional[OfertaLoja] = None
+    outra_loja: Optional[OfertaLoja] = None
+    nome_busca = nome_canonico_jogo(nome_jogo)
+    nome_norm = normalizar_chave(nome_jogo)
+    tokens_nome = set(re.findall(r"[a-z0-9-]+", nome_norm))
+
+    for item in payload.get("shopping_results") or []:
+        if not isinstance(item, dict):
+            continue
+        titulo = normalizar_texto(str(item.get("title") or ""))
+        if not titulo:
+            continue
+
+        fonte_raw = normalizar_texto(str(item.get("source") or "Google Shopping"))
+        fonte_norm = normalizar_chave(fonte_raw)
+        if any(ext in fonte_norm for ext in FONTES_EXTERNAS_IGNORADAS_SERPAPI):
+            continue
+
+        titulo_norm = normalizar_chave(titulo)
+        tokens_titulo = set(re.findall(r"[a-z0-9-]+", titulo_norm))
+        if any(
+            (t in tokens_titulo or (len(t.split()) > 1 and t in titulo_norm))
+            and t not in tokens_nome
+            and t not in nome_norm
+            for t in TERMOS_MIDIA_IGNORADOS_BUSCAPE
+        ):
+            continue
+
+        # Para resultados vindos do Google Shopping, exige que o nome do jogo apareça no título
+        # e não contenha termos óbvios de acessório/expansão/sleeve/combo.
+        titulo_limpo = re.sub(
+            r"\b(?:edicao|edizione|inglese|english|pt-br|portugues|espanhol|essential edition)\b",
+            " ",
+            titulo_norm,
+        )
+        palavras_chave = [p for p in re.findall(r"[a-z0-9]+", nome_norm) if len(p) >= 2]
+        if palavras_chave and not all(p in titulo_limpo for p in palavras_chave):
+            continue
+        if any(
+            k in titulo_norm
+            for k in ("sleeve", "sleeves", "insert", "expansao", "expansão", "expansion", "promo", "token", " + ")
+        ):
+            continue
+
+        preco_val = item.get("extracted_price")
+        try:
+            preco = float(preco_val) if preco_val is not None else None
+        except (TypeError, ValueError):
+            preco = parse_preco_brl(str(item.get("price") or ""))
+        if preco is None or preco <= 0:
+            continue
+
+        url_final = str(item.get("product_link") or item.get("link") or "").strip()
+        if "amazon" in fonte_norm:
+            loja = "Amazon"
+        elif "mercado livre" in fonte_norm or "mercadolivre" in fonte_norm:
+            loja = "Mercado Livre"
+        else:
+            loja = fonte_raw
+
+        cand = OfertaLoja(
+            loja=loja,
+            preco=preco,
+            condicao="novo",
+            titulo=titulo,
+            url=url_final,
+        )
+        if loja == "Amazon":
+            if oferta_amz is None or cand.preco < oferta_amz.preco:
+                oferta_amz = cand
+        elif loja == "Mercado Livre":
+            if oferta_ml is None or cand.preco < oferta_ml.preco:
+                oferta_ml = cand
+        else:
+            if outra_loja is None or cand.preco < outra_loja.preco:
+                outra_loja = cand
+
+    return oferta_amz, oferta_ml, outra_loja
+
+
+def consultar_serpapi(
+    session: requests.Session,
+    nome_jogo: str,
+    api_key: Optional[str] = None,
+) -> tuple[Optional[OfertaLoja], Optional[OfertaLoja], Optional[OfertaLoja]]:
+    """
+    Consulta Google Shopping BR via SerpApi (requer SERPAPI_KEY).
+    Usa circuit breaker para interromper chamadas em caso de HTTP 401/402/429 (cota esgotada).
+    """
+    global _serpapi_bloqueado
+    key = (api_key or SERPAPI_KEY or "").strip()
+    if not key:
+        return None, None, None
+    with _serpapi_lock:
+        if _serpapi_bloqueado:
+            return None, None, None
+
+    try:
+        termo = f"{nome_canonico_jogo(nome_jogo)} jogo de tabuleiro"
+        resp = session.get(
+            URL_SERPAPI_SEARCH,
+            params={
+                "engine": "google_shopping",
+                "q": termo,
+                "gl": "br",
+                "hl": "pt-br",
+                "api_key": key,
+            },
+            timeout=25,
+        )
+        if resp.status_code in (401, 402, 429):
+            with _serpapi_lock:
+                if not _serpapi_bloqueado:
+                    _serpapi_bloqueado = True
+                    print(
+                        f"[SERPAPI] HTTP {resp.status_code} (chave inválida ou cota esgotada); "
+                        "desativando SerpApi pelo restante da execução."
+                    )
+            return None, None, None
+        if resp.status_code != 200:
+            return None, None, None
+        return parse_serpapi_shopping_json(resp.json(), nome_jogo)
+    except (requests.RequestException, ValueError):
+        return None, None, None
+
+
 def consultar_todas_lojas_jogo(
     session: requests.Session,
     nome_jogo: str,
@@ -1086,5 +1308,33 @@ def consultar_todas_lojas_jogo(
                 res.outras_lojas = outra_q3
         except Exception as exc:
             print(f"[{nome_jogo}] Aviso Quadrado ao Cubo: {exc}")
+
+        try:
+            outra_fs = consultar_facilshopping(session, nome_jogo)
+            if outra_fs is not None and (
+                res.outras_lojas is None or outra_fs.preco < res.outras_lojas.preco
+            ):
+                res.outras_lojas = outra_fs
+        except Exception as exc:
+            print(f"[{nome_jogo}] Aviso Fácil Shopping: {exc}")
+
+        # SerpApi é acionada apenas como fallback (economiza cota mensal gratuita)
+        if SERPAPI_KEY and res.menor_oferta() is None:
+            try:
+                amz_sp, ml_sp, outra_sp = consultar_serpapi(session, nome_jogo)
+                if amz_sp is not None and (
+                    res.amazon is None or amz_sp.preco < res.amazon.preco
+                ):
+                    res.amazon = amz_sp
+                if ml_sp is not None and (
+                    res.mercadolivre is None or ml_sp.preco < res.mercadolivre.preco
+                ):
+                    res.mercadolivre = ml_sp
+                if outra_sp is not None and (
+                    res.outras_lojas is None or outra_sp.preco < res.outras_lojas.preco
+                ):
+                    res.outras_lojas = outra_sp
+            except Exception as exc:
+                print(f"[{nome_jogo}] Aviso SerpApi: {exc}")
 
     return res

@@ -99,9 +99,16 @@ def _render_secao_caixas_txt(caixas: list[dict]) -> list[str]:
         return linhas
     for c in caixas:
         status = "VALE A PENA" if c.get("vale_a_pena") else "NÃO VALE"
+        chance = c.get("chance_acima_preco_pct")
+        chance_txt = (
+            f" | Chance > pago: {_fmt_num_ptbr(float(chance), 1)}% "
+            f"({c.get('jogos_acima_preco', 0)}/{c.get('jogos_base_calculo', 0)})"
+            if chance is not None
+            else ""
+        )
         linhas.append(
             f"- [{status}] {c.get('caixa')}: {_fmt_brl(c.get('preco_caixa_brl'))} | "
-            f"Média: {_fmt_brl(c.get('media_brl'))} | "
+            f"Média: {_fmt_brl(c.get('media_brl'))}{chance_txt} | "
             f"Menor: {c.get('menor_jogo')} ({_fmt_brl(c.get('menor_preco_brl'))}) | "
             f"Maior: {c.get('maior_jogo')} ({_fmt_brl(c.get('maior_preco_brl'))})"
         )
@@ -311,6 +318,14 @@ def _render_secao_caixas_html(caixas: list[dict], th_style: str, td_style: str) 
             )
             media_str = _fmt_brl(c.get("media_brl")) if c.get("media_brl") is not None else "—"
             preco_str = _fmt_brl(c.get("preco_caixa_brl"))
+            chance_val = c.get("chance_acima_preco_pct")
+            chance_html = (
+                f"<div style='font-size:11px;color:#0f766e;font-weight:700;margin-top:3px;'>"
+                f"Chance &gt; pago: {_fmt_num_ptbr(float(chance_val), 1)}% "
+                f"({_esc(c.get('jogos_acima_preco', 0))}/{_esc(c.get('jogos_base_calculo', 0))})</div>"
+                if chance_val is not None
+                else ""
+            )
             menor_str = (
                 f"{c.get('menor_jogo')}: {_fmt_brl(c.get('menor_preco_brl'))}"
                 if c.get("menor_preco_brl") is not None
@@ -325,7 +340,8 @@ def _render_secao_caixas_html(caixas: list[dict], th_style: str, td_style: str) 
                 f"{extra_html}</td>"
                 f"<td style='{td_style}white-space:nowrap;'>"
                 f"<div><strong>{_esc(media_str)}</strong></div>"
-                f"<div style='font-size:12px;color:#475569;'>Caixa: {_esc(preco_str)}</div></td>"
+                f"<div style='font-size:12px;color:#475569;'>Caixa: {_esc(preco_str)}</div>"
+                f"{chance_html}</td>"
                 f"<td style='{td_style}line-height:1.4;'>"
                 f"<div style='font-size:12px;color:#0f172a;font-weight:600;'>Menor: {_esc(menor_str)}</div>"
                 f"<div style='font-size:11px;color:#475569;'>{_esc(c.get('motivo_veredito', ''))}</div>"

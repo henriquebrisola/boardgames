@@ -206,6 +206,67 @@ class TestMultiLojaExtractors(unittest.TestCase):
         self.assertEqual(oferta.preco, 109.00)
         self.assertEqual(oferta.url, "https://www.quadradoaocubo.com.br/cartas/moustache")
 
+    def test_parse_facilshopping_html(self):
+        html = """
+        <div>
+          <div class="js-item-product">
+            <a href="https://www.facilshopping.com.br/produtos/everdell/">
+              <div class="js-item-name">Everdell - Galápagos</div>
+              <span class="js-price-display">R$ 399,90</span>
+            </a>
+          </div>
+          <div class="js-item-product">
+            <a href="https://www.facilshopping.com.br/produtos/everdell-esg/">
+              <div class="js-item-name">Everdell</div>
+              <span class="js-price-display">R$ 199,90</span>
+              <span>Sem estoque</span>
+            </a>
+          </div>
+        </div>
+        """
+        oferta = lojas.parse_facilshopping_html(html, "Everdell")
+        self.assertIsNotNone(oferta)
+        self.assertEqual(oferta.loja, "Fácil Shopping")
+        self.assertEqual(oferta.preco, 399.90)
+
+    def test_parse_serpapi_shopping_json(self):
+        payload = {
+            "shopping_results": [
+                {
+                    "title": "Kit de Sleeve para Feed the Kraken",
+                    "extracted_price": 32.11,
+                    "source": "Bucaneiros Jogos",
+                    "link": "https://ex/sleeve",
+                },
+                {
+                    "title": "Feed The Kraken Essential Edition",
+                    "extracted_price": 859.92,
+                    "source": "Desertcart.ae",
+                    "link": "https://ex/desertcart",
+                },
+                {
+                    "title": "Outset Media Feed The Kraken Essential Edition",
+                    "extracted_price": 518.78,
+                    "source": "Mercado Livre",
+                    "product_link": "https://ex/ml",
+                },
+                {
+                    "title": "Jogo de tabuleiro Pegasus Spiele Feed the Kraken",
+                    "extracted_price": 719.00,
+                    "source": "Quadrado ao Cubo",
+                    "product_link": "https://ex/q3",
+                },
+            ]
+        }
+        amz, ml, outra = lojas.parse_serpapi_shopping_json(payload, "Feed the Kraken")
+        self.assertIsNone(amz)
+        self.assertIsNotNone(ml)
+        self.assertEqual(ml.loja, "Mercado Livre")
+        self.assertEqual(ml.preco, 518.78)
+        self.assertIsNotNone(outra)
+        self.assertEqual(outra.loja, "Quadrado ao Cubo")
+        self.assertEqual(outra.preco, 719.00)
+
     def test_parse_mesadorudi_html(self):
         html = """
         <html><body>
@@ -1027,11 +1088,15 @@ class TestCaixasPremiadas(unittest.TestCase):
             )
         self.assertTrue(res[0]["eh_alacarte"])
         self.assertTrue(res[0]["vale_a_pena"])  # média (500+60)/2 = 280 > 100 e menor = 60 >= 50
+        self.assertEqual(res[0]["chance_acima_preco_pct"], 50.0)
+        self.assertEqual(res[0]["jogos_acima_preco"], 1)
         self.assertEqual(res[0]["menor_jogo"], "Pequeno Ok")
         self.assertEqual(res[0]["maior_jogo"], "Grande Caro")
         _, txt, corpo_html = notificador.montar_conteudo_email_caixas(res)
         self.assertIn("À LA CARTE", corpo_html)
         self.assertIn("Melhor caixa possível", corpo_html)
+        self.assertIn("50,0%", corpo_html)
+        self.assertIn("Chance > pago: 50,0% (1/2)", txt)
         self.assertIn("Grande Caro", txt)
 
 

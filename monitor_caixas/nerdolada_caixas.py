@@ -61,7 +61,10 @@ CAMPOS_CAIXAS_RESUMO_CSV = [
     "jogos_com_preco",
     "jogos_sem_preco",
     "media_brl",
+    "mediana_brl",
     "diferenca_media_brl",
+    "chance_acima_preco_pct",
+    "jogos_acima_preco",
     "menor_jogo",
     "menor_preco_brl",
     "maior_jogo",
@@ -577,7 +580,10 @@ def avaliar_caixas_premiadas(
         precos_validos = [i["preco_brl"] for i in itens_para_calculo]
         if precos_validos:
             media_brl = statistics.mean(precos_validos)
+            mediana_brl = statistics.median(precos_validos)
             diferenca_media = media_brl - caixa.preco_brl
+            jogos_acima_preco = sum(1 for p in precos_validos if p > caixa.preco_brl)
+            chance_acima_preco_pct = (jogos_acima_preco / len(precos_validos)) * 100.0
             menor_item = min(itens_para_calculo, key=lambda i: i["preco_brl"])
             maior_item = max(itens_para_calculo, key=lambda i: i["preco_brl"])
             menor_jogo = menor_item["jogo"]
@@ -586,7 +592,10 @@ def avaliar_caixas_premiadas(
             maior_preco = maior_item["preco_brl"]
         else:
             media_brl = None
+            mediana_brl = None
             diferenca_media = None
+            jogos_acima_preco = 0
+            chance_acima_preco_pct = None
             menor_jogo = ""
             menor_preco = None
             maior_jogo = ""
@@ -630,7 +639,11 @@ def avaliar_caixas_premiadas(
             "jogos_com_preco": len(itens_avaliados),
             "jogos_sem_preco": sem_preco,
             "media_brl": media_brl,
+            "mediana_brl": mediana_brl,
             "diferenca_media_brl": diferenca_media,
+            "chance_acima_preco_pct": chance_acima_preco_pct,
+            "jogos_acima_preco": jogos_acima_preco,
+            "jogos_base_calculo": len(precos_validos),
             "menor_jogo": menor_jogo,
             "menor_preco_brl": menor_preco,
             "maior_jogo": maior_jogo,
@@ -658,7 +671,10 @@ def avaliar_caixas_premiadas(
                 "jogos_com_preco": len(itens_avaliados),
                 "jogos_sem_preco": len(sem_preco),
                 "media_brl": f"{media_brl:.2f}" if media_brl is not None else "",
+                "mediana_brl": f"{mediana_brl:.2f}" if mediana_brl is not None else "",
                 "diferenca_media_brl": f"{diferenca_media:.2f}" if diferenca_media is not None else "",
+                "chance_acima_preco_pct": f"{chance_acima_preco_pct:.1f}" if chance_acima_preco_pct is not None else "",
+                "jogos_acima_preco": jogos_acima_preco,
                 "menor_jogo": menor_jogo,
                 "menor_preco_brl": f"{menor_preco:.2f}" if menor_preco is not None else "",
                 "maior_jogo": maior_jogo,
@@ -699,7 +715,12 @@ def imprimir_resumo_caixas(resultados: list[dict]) -> None:
             f"\n  [{status}] {r['caixa']} — {_fmt_brl_ptbr(r['preco_caixa_brl'])} "
             f"({r['jogos_com_preco']}/{r['jogos_total']} jogos com preço)"
         )
-        print(f"    Média: {_fmt_brl_ptbr(r['media_brl'])} | Menor: {r['menor_jogo']} ({_fmt_brl_ptbr(r['menor_preco_brl'])}) | Maior: {r['maior_jogo']} ({_fmt_brl_ptbr(r['maior_preco_brl'])})")
+        chance_txt = (
+            f" | Chance > caixa: {r['chance_acima_preco_pct']:.1f}% ({r['jogos_acima_preco']}/{r['jogos_base_calculo']})"
+            if r.get("chance_acima_preco_pct") is not None
+            else ""
+        )
+        print(f"    Média: {_fmt_brl_ptbr(r['media_brl'])}{chance_txt} | Menor: {r['menor_jogo']} ({_fmt_brl_ptbr(r['menor_preco_brl'])}) | Maior: {r['maior_jogo']} ({_fmt_brl_ptbr(r['maior_preco_brl'])})")
         if r.get("bonus_extras"):
             print(f"    Extras/Cupom: {r['bonus_extras']}")
         print(f"    Veredito: {r['motivo_veredito']}")
