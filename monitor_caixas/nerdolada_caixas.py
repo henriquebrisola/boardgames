@@ -450,9 +450,7 @@ def avaliar_caixas_premiadas(
 
         metade_caixa = caixa.preco_brl / 2.0
         criterio_media_ok = (media_brl is not None) and (media_brl > caixa.preco_brl)
-        criterio_minimo_ok = (menor_preco is not None) and (
-            (menor_preco >= metade_caixa) or caixa.tem_jogo_extra
-        )
+        criterio_minimo_ok = (menor_preco is not None) and (menor_preco >= metade_caixa)
         vale_a_pena = bool(criterio_media_ok and criterio_minimo_ok)
 
         motivos: list[str] = []
@@ -472,13 +470,9 @@ def avaliar_caixas_premiadas(
                 motivos.append(
                     f"Menor jogo ({menor_jogo}: {_fmt_brl_ptbr(menor_preco)}) >= 50% ({_fmt_brl_ptbr(metade_caixa)})"
                 )
-            elif caixa.tem_jogo_extra:
-                motivos.append(
-                    f"Menor jogo ({menor_jogo}: {_fmt_brl_ptbr(menor_preco)}) < 50%, mas há jogo extra"
-                )
             else:
                 motivos.append(
-                    f"Menor jogo ({menor_jogo}: {_fmt_brl_ptbr(menor_preco)}) < 50% da caixa ({_fmt_brl_ptbr(metade_caixa)}) sem jogo extra"
+                    f"Menor jogo ({menor_jogo}: {_fmt_brl_ptbr(menor_preco)}) < 50% da caixa ({_fmt_brl_ptbr(metade_caixa)})"
                 )
 
         motivo_veredito = " | ".join(motivos)

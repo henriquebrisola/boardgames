@@ -385,7 +385,16 @@ class TestNotificadorEmail(unittest.TestCase):
                         "menor_preco_brl": "88.50",
                         "loja_menor_preco": "Ludopedia",
                         "brl_por_nerdoleta": "0.4425",
-                    }
+                    },
+                    {
+                        "origem": "troca",
+                        "jogo": "Jogo Sem Preco",
+                        "valor_nerdoletas": 100,
+                        "horas_restantes": "",
+                        "menor_preco_brl": "",
+                        "loja_menor_preco": "",
+                        "brl_por_nerdoleta": "",
+                    },
                 ],
                 "caminho_saida": csv_path,
             }
@@ -397,9 +406,24 @@ class TestNotificadorEmail(unittest.TestCase):
             self.assertIn("2,26 NL/R$", corpo_html)
             self.assertIn("4,09 NL", corpo_html)
             self.assertIn("Ref. (R$ 1)", corpo_html)
+            self.assertIn("Sem preço", corpo_html)
+            self.assertIn("1/2", corpo_html)
+            self.assertIn("Jogo Sem Preco", corpo_html)
+            self.assertLess(
+                corpo_html.index("Caixas Premiadas Nerdolada"),
+                corpo_html.index("Muito barato em Nerdoletas"),
+            )
             self.assertLess(
                 corpo_html.index("Muito barato em Nerdoletas"),
+                corpo_html.index("Lista de Desejos"),
+            )
+            self.assertLess(
+                corpo_html.index("Lista de Desejos"),
                 corpo_html.index("Muito barato em Reais"),
+            )
+            self.assertLess(
+                corpo_html.index("Muito barato em Reais"),
+                corpo_html.index("Jogos sem precificação"),
             )
 
             with mock.patch.dict(
@@ -492,8 +516,12 @@ class TestNotificadorEmail(unittest.TestCase):
         self.assertIn("PREÇO BOM", corpo_html)
         self.assertIn("Expira em 10h30", corpo_html)
         self.assertLess(
-            corpo_html.index("Lista de Desejos (3)"),
             corpo_html.index("Muito barato em Nerdoletas"),
+            corpo_html.index("Lista de Desejos (3)"),
+        )
+        self.assertLess(
+            corpo_html.index("Lista de Desejos (3)"),
+            corpo_html.index("Muito barato em Reais"),
         )
 
 
@@ -625,11 +653,11 @@ class TestCaixasPremiadas(unittest.TestCase):
             por_slug = {r["slug"]: r for r in res}
             self.assertTrue(por_slug["boa"]["vale_a_pena"])
             self.assertFalse(por_slug["ruim-min"]["vale_a_pena"])
-            self.assertTrue(por_slug["boa-extra"]["vale_a_pena"])
+            self.assertFalse(por_slug["boa-extra"]["vale_a_pena"])
             self.assertFalse(por_slug["ruim-media"]["vale_a_pena"])
 
             assunto, txt, corpo_html = notificador.montar_conteudo_email_caixas(res)
-            self.assertIn("2 recomendada(s)", assunto)
+            self.assertIn("1 recomendada(s)", assunto)
             self.assertIn("VALE A PENA", corpo_html)
             self.assertIn("NÃO VALE", corpo_html)
             self.assertIn("Ruim Menor Metade", txt)
