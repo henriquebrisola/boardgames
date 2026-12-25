@@ -1,4 +1,5 @@
 import csv
+import os
 import re
 import statistics
 import time
@@ -19,6 +20,7 @@ try:
     )
     from monitor_lojas.lojas import consultar_todas_lojas_jogo
     from monitor_lojas.parser import chave_canonica_jogo as normalizar_chave
+    from monitor_lojas.precos_manuais import obter_preco_manual
 except ImportError:
     import sys
 
@@ -30,6 +32,7 @@ except ImportError:
     )
     from monitor_lojas.lojas import consultar_todas_lojas_jogo
     from monitor_lojas.parser import chave_canonica_jogo as normalizar_chave
+    from monitor_lojas.precos_manuais import obter_preco_manual
 
 TIMEOUT_SEGUNDOS = 20
 
@@ -509,6 +512,21 @@ def avaliar_caixas_premiadas(
                         f"'{nome_jogo}' ({_fmt_brl_ptbr(info['preco'])} - {info['loja']})."
                     )
 
+            if info is None:
+                manual = obter_preco_manual(nome_jogo)
+                if manual is not None:
+                    info = {
+                        "jogo": nome_jogo,
+                        "preco": manual["preco"],
+                        "loja": manual["loja"],
+                        "url": manual["url"],
+                    }
+                    mapa[chave] = info
+                    print(
+                        f"[CAIXAS] Fallback manual: usando preço cadastrado para "
+                        f"'{nome_jogo}' ({_fmt_brl_ptbr(info['preco'])})."
+                    )
+
             if info is not None:
                 abaixo_metade = info["preco"] < (caixa.preco_brl / 2.0)
                 item = {
@@ -690,16 +708,20 @@ def avaliar_caixas_premiadas(
         )
 
     caminho_csv.parent.mkdir(parents=True, exist_ok=True)
-    with caminho_csv.open("w", newline="", encoding="utf-8") as f:
+    tmp_csv = caminho_csv.with_suffix(".csv.tmp")
+    with tmp_csv.open("w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=CAMPOS_CAIXAS_CSV)
         w.writeheader()
         w.writerows(linhas_jogos)
+    os.replace(tmp_csv, caminho_csv)
 
     caminho_resumo_csv.parent.mkdir(parents=True, exist_ok=True)
-    with caminho_resumo_csv.open("w", newline="", encoding="utf-8") as f:
+    tmp_resumo = caminho_resumo_csv.with_suffix(".csv.tmp")
+    with tmp_resumo.open("w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=CAMPOS_CAIXAS_RESUMO_CSV)
         w.writeheader()
         w.writerows(linhas_resumo)
+    os.replace(tmp_resumo, caminho_resumo_csv)
 
     return resultados
 

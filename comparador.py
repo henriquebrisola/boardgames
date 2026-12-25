@@ -21,6 +21,7 @@ from monitor_lojas.config import (
     LIMITE_PLACEHOLDER_NERDOLETAS,
 )
 from monitor_lojas.parser import chave_canonica_jogo as normalizar_chave
+from monitor_lojas.precos_manuais import PRECOS_MANUAIS
 
 
 BASE_DIR: Path = Path(__file__).resolve().parent
@@ -135,6 +136,32 @@ def carregar_precos_lojas(caminho: Path = CAMINHO_PRECOS_CSV) -> dict[str, dict]
                 "menor_historico_brl": menor_hist,
                 "preco_anterior_brl": preco_ant,
             }
+
+    # Último recurso: preenche apenas jogos que não obtiveram preço em nenhuma loja
+    for nome_cad, info_m in PRECOS_MANUAIS.items():
+        chave_m = normalizar_chave(nome_cad)
+        if not chave_m or chave_m in precos:
+            continue
+        preco_m = parse_float_ptbr(str(info_m.get("preco") or ""))
+        if preco_m is None or preco_m <= 0:
+            continue
+        precos[chave_m] = {
+            "jogo": nome_cad,
+            "chave": chave_m,
+            "menor_preco_brl": preco_m,
+            "loja_menor_preco": str(info_m.get("loja") or "Preço manual").strip(),
+            "condicao_menor_preco": str(info_m.get("condicao") or "novo").strip(),
+            "url_menor_preco": str(info_m.get("url") or "").strip(),
+            "preco_ludopedia_brl": None,
+            "preco_amazon_brl": None,
+            "preco_mercadolivre_brl": None,
+            "preco_outras_lojas_brl": preco_m,
+            "loja_outras": str(info_m.get("loja") or "Preço manual").strip(),
+            "mediana_90d_brl": None,
+            "menor_historico_brl": None,
+            "preco_anterior_brl": None,
+        }
+
     return precos
 
 
@@ -287,21 +314,15 @@ def sincronizar_jogos_py(
 
 
 def avaliar_alerta_reais(info_loja: dict) -> list[str]:
-    """Retorna motivos caso o jogo esteja muito barato em Reais (R$)."""
+    """
+    Retorna motivos caso o jogo esteja muito barato em Reais (R$).
+    Ignora descontos extremos suspeitos (> 70% vs 2ª loja/mediana 90d ou
+    preço < R$ 25 quando a referência passa de R$ 120), comuns em chaves
+    digitais, aluguéis ou acessórios cadastrados incorretamente.
+    """
     motivos: list[str] = []
     menor = info_loja["menor_preco_brl"]
-
-    p_ant = info_loja.get("preco_anterior_brl")
-    if p_ant and p_ant > menor:
-        queda_pct = ((p_ant - menor) / p_ant) * 100.0
-        if queda_pct >= ALERTA_QUEDA_HISTORICA_PCT:
-            motivos.append(f"-{queda_pct:.0f}% vs coleta anterior (era R$ {p_ant:.2f})")
-
     med_90d = info_loja.get("mediana_90d_brl")
-    if med_90d and med_90d > menor:
-        desc_90d = ((med_90d - menor) / med_90d) * 100.0
-        if desc_90d >= ALERTA_DESCONTO_MEDIANA_90D_PCT:
-            motivos.append(f"-{desc_90d:.0f}% vs mediana 90d (R$ {med_90d:.2f})")
 
     precos_lojas = sorted(
         p
@@ -313,8 +334,27 @@ def avaliar_alerta_reais(info_loja: dict) -> list[str]:
         )
         if p is not None and p > 0
     )
-    if len(precos_lojas) >= 2:
-        segunda_menor = precos_lojas[1]
+    segunda_menor = precos_lojas[1] if len(precos_lojas) >= 2 else None
+    ref_alta = max(v for v in (med_90d or 0.0, segunda_menor or 0.0))
+
+    if ref_alta > 0:
+        if menor < 25.0 and ref_alta > 120.0:
+            return []
+        if ((ref_alta - menor) / ref_alta) * 100.0 > 70.0:
+            return []
+
+    p_ant = info_loja.get("preco_anterior_brl")
+    if p_ant and p_ant > menor:
+        queda_pct = ((p_ant - menor) / p_ant) * 100.0
+        if ALERTA_QUEDA_HISTORICA_PCT <= queda_pct <= 70.0:
+            motivos.append(f"-{queda_pct:.0f}% vs coleta anterior (era R$ {p_ant:.2f})")
+
+    if med_90d and med_90d > menor:
+        desc_90d = ((med_90d - menor) / med_90d) * 100.0
+        if desc_90d >= ALERTA_DESCONTO_MEDIANA_90D_PCT:
+            motivos.append(f"-{desc_90d:.0f}% vs mediana 90d (R$ {med_90d:.2f})")
+
+    if segunda_menor is not None and segunda_menor > menor:
         desc_loja = ((segunda_menor - menor) / segunda_menor) * 100.0
         if desc_loja >= ALERTA_DESCONTO_ENTRE_LOJAS_PCT:
             motivos.append(f"-{desc_loja:.0f}% abaixo da 2ª loja (R$ {segunda_menor:.2f})")
@@ -545,11 +585,6 @@ def gerar_comparacao_unificada(
         )
 
     csv_rows = [{k: r[k] for k in CAMPOS_SAIDA_UNIFICADA} for r in linhas]
-    caminho_saida.parent.mkdir(parents=True, exist_ok=True)
-    with caminho_saida.open("w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=CAMPOS_SAIDA_UNIFICADA)
-        writer.writeheader()
-        writer.writerows(csv_rows)
 
     # Oportunidades da Lista de Desejos (fora de Tenho/Favoritos):
     # leilão na Nerdolada, troca disponível na Nerdolada ou preço bom em loja/Ludopedia.
@@ -648,7 +683,6 @@ def gerar_comparacao_unificada(
         "alertas_reais": alertas_reais_lista,
         "alertas_nerdoletas": [r for r in csv_rows if "NERDOLETAS" in r["alerta_barato"]],
         "oportunidades_desejos": oportunidades_desejos,
-        "caminho_saida": caminho_saida,
     }
 
 
@@ -742,5 +776,3 @@ def imprimir_resumo_unificado(resumo: dict) -> None:
         )
         alerta = f" | ALERTA: {r['alerta_barato']}" if r["alerta_barato"] else ""
         print(f"  [{origem}] {r['jogo']}: {r['valor_nerdoletas']} NL{prazo} | {preco_txt}{alerta}")
-
-    print(f"\n[CSV] Saída unificada salva em {resumo['caminho_saida']}")

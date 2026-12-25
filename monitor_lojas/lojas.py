@@ -35,6 +35,7 @@ try:
         parse_ofertas_api,
         parse_preco_brl,
     )
+    from .precos_manuais import obter_preco_manual
 except ImportError:
     from config import (
         APENAS_VENDA_DIRETA,
@@ -59,6 +60,7 @@ except ImportError:
         parse_ofertas_api,
         parse_preco_brl,
     )
+    from precos_manuais import obter_preco_manual
 
 
 URL_LUDOPEDIA_API_ANUNCIOS = "https://ludopedia.com.br/api/v1/anuncios"
@@ -76,6 +78,176 @@ FONTES_EXTERNAS_IGNORADAS_SERPAPI = (
     "desertcart",
     "czechmovie",
     "ubuy",
+    # Lojas estrangeiras / internacionais / não-varejo BR
+    "boardgamesnmore",
+    "board game bliss",
+    "the game steward",
+    "kickstarter",
+    "miniature market",
+    "cardhaus",
+    "coolstuffinc",
+    "gamenerdz",
+    "401 games",
+    "zatu",
+    "wayland games",
+    "philibert",
+    "fantasywelt",
+    "aliexpress",
+    "banggood",
+    "dhgate",
+    "shein",
+    "temu",
+    "etsy",
+    "stockx",
+    "walmart.com",
+    "target.com",
+    "barnes & noble",
+    "best buy",
+    "ufpb.br",
+    "usp.br",
+    "unicamp.br",
+    # Lojas de jogos digitais / chaves / consoles / locadoras
+    "gamivo",
+    "nuuvem",
+    "hype games",
+    "xbox",
+    "steam",
+    "playstation",
+    "epic games",
+    "gog",
+    "eneba",
+    "g2a",
+    "kinguin",
+    "green man gaming",
+    "fanatical",
+    "instant gaming",
+    "cdkeys",
+    "locadora",
+    "aluguel",
+    "locacao",
+)
+
+TLD_ESTRANGEIROS_IGNORADOS = (
+    ".co.uk",
+    ".uk",
+    ".ca",
+    ".de",
+    ".fr",
+    ".es",
+    ".it",
+    ".nl",
+    ".pl",
+    ".eu",
+    ".au",
+    ".jp",
+    ".ae",
+    ".sg",
+    ".mx",
+    ".ar",
+    ".cl",
+    ".pt",
+    ".se",
+    ".no",
+    ".dk",
+    ".cz",
+    ".ru",
+    ".cn",
+    ".tw",
+    ".kr",
+    ".in",
+)
+
+TERMOS_ENVIO_EXTERIOR = (
+    "envio internacional",
+    "compra internacional",
+    "produto internacional",
+    "frete internacional",
+    "enviado do exterior",
+    "enviado da china",
+    "envio do exterior",
+    "enviado dos eua",
+    "enviado por eua",
+    "importado da ",
+    "importado dos ",
+    "remessa conforme",
+    "tributos de importacao",
+    "impostos de importacao",
+    "international shipping",
+    "ships from",
+    "from abroad",
+)
+
+_REGEX_MOEDA_ESTRANGEIRA = re.compile(
+    r"(?:US\$|U\$|CA\$|AU\$|NZ\$|MX\$|HK\$|SG\$|€|£|¥|₹|"
+    r"\b(?:USD|EUR|GBP|CAD|AUD|JPY|CHF|ARS|CLP|PLN|SEK|CZK|MXN|CNY)\b)",
+    re.IGNORECASE,
+)
+
+
+def _eh_moeda_nao_brl(price_str: str = "", currency_str: str = "") -> bool:
+    """Retorna True quando moeda ou símbolo de preço não é Real brasileiro (BRL / R$)."""
+    curr = (currency_str or "").strip().upper()
+    if curr and curr not in ("BRL", "R$"):
+        return True
+    texto = (price_str or "").strip()
+    if not texto:
+        return False
+    if _REGEX_MOEDA_ESTRANGEIRA.search(texto):
+        return True
+    if "$" in texto and not re.search(r"R\s*\$", texto, re.IGNORECASE):
+        return True
+    return False
+
+
+def _eh_envio_exterior(texto: str) -> bool:
+    """Retorna True quando o texto do anúncio/frete indica envio do exterior."""
+    norm = normalizar_chave(texto or "")
+    return any(termo in norm for termo in TERMOS_ENVIO_EXTERIOR)
+
+
+def _eh_dominio_estrangeiro(fonte: str, url: str = "") -> bool:
+    """Retorna True quando a fonte ou URL (não-Google) usa ccTLD estrangeiro."""
+    fonte_low = (fonte or "").strip().lower()
+    for tld in TLD_ESTRANGEIROS_IGNORADOS:
+        if fonte_low.endswith(tld) or f"{tld}/" in fonte_low:
+            return True
+    url_low = (url or "").strip().lower()
+    if url_low and "google.com" not in url_low:
+        m = re.match(r"https?://([^/?#:]+)", url_low)
+        host = m.group(1) if m else ""
+        if any(host.endswith(tld) for tld in TLD_ESTRANGEIROS_IGNORADOS):
+            return True
+    return False
+
+TERMOS_NAO_FISICOS_SERPAPI = (
+    "steam key",
+    "chave digital",
+    "jogo digital",
+    "aluguel",
+    "locacao",
+    "xbox",
+    "ps4",
+    "ps5",
+    "nintendo switch",
+    "dlc",
+    "sleeve",
+    "sleeves",
+    "insert",
+    "expansao",
+    "expansion",
+    "promo",
+    "token",
+    " + ",
+    "tabuleiro de reserva",
+    "peca de reposicao",
+    "pecas de reposicao",
+    "reposicao",
+    "replacement",
+    "spare board",
+    "spare part",
+    "spare parts",
+    "somente o tabuleiro",
+    "apenas o tabuleiro",
 )
 
 _serpapi_lock = threading.Lock()
@@ -600,6 +772,10 @@ def parse_buscape_html(
         titulo_norm = normalizar_chave(titulo)
         nome_norm = normalizar_chave(nome_jogo)
 
+        # Ignora envio do exterior / compra internacional
+        if _eh_envio_exterior(texto_norm):
+            continue
+
         # Ignora mídias e produtos não relacionados (ex.: DVD, livro, HQ, camiseta)
         tokens_titulo = set(re.findall(r"[a-z0-9-]+", titulo_norm))
         tokens_nome = set(re.findall(r"[a-z0-9-]+", nome_norm))
@@ -625,6 +801,8 @@ def parse_buscape_html(
             continue
 
         preco_raw = el_preco.get_text(" ", strip=True) if el_preco else texto_card
+        if _eh_moeda_nao_brl(preco_raw):
+            continue
         preco = parse_preco_brl(preco_raw)
         if preco is None or preco <= 0:
             continue
@@ -701,6 +879,8 @@ def parse_quadradoaocubo_html(
 
         el_preco = card.select_one(".q3-price__now, .q3-price")
         preco_raw = el_preco.get_text(" ", strip=True) if el_preco else texto_card
+        if _eh_moeda_nao_brl(preco_raw):
+            continue
         preco = parse_preco_brl(preco_raw)
         if preco is None or preco <= 0:
             continue
@@ -927,8 +1107,19 @@ def parse_ofertas_mercadolivre_api(
     for item in payload.get("results") or []:
         if not isinstance(item, dict):
             continue
+        currency_id = str(item.get("currency_id") or "").strip()
+        if _eh_moeda_nao_brl(currency_str=currency_id):
+            continue
         titulo = normalizar_texto(str(item.get("title") or ""))
         if not titulo:
+            continue
+        if _eh_envio_exterior(titulo):
+            continue
+        shipping = item.get("shipping") if isinstance(item.get("shipping"), dict) else {}
+        tags_ship = " ".join(str(t) for t in (shipping.get("tags") or []))
+        tags_item = " ".join(str(t) for t in (item.get("tags") or []))
+        meta_ship = f"{tags_ship} {tags_item} {shipping.get('logistic_type') or ''}".lower()
+        if any(k in meta_ship for k in ("international", "cbt", "cross_border")):
             continue
         if (
             motivo_rejeicao_jogo_base(nome_jogo, titulo, "") is not None
@@ -1029,6 +1220,8 @@ def parse_facilshopping_html(
 
         el_preco = card.select_one(".js-price-display, [itemprop='price'], .item-price")
         preco_raw = el_preco.get_text(" ", strip=True) if el_preco else texto_card
+        if _eh_moeda_nao_brl(preco_raw):
+            continue
         preco = parse_preco_brl(preco_raw)
         if preco is None or preco <= 0:
             continue
@@ -1091,7 +1284,28 @@ def parse_serpapi_shopping_json(
 
         fonte_raw = normalizar_texto(str(item.get("source") or "Google Shopping"))
         fonte_norm = normalizar_chave(fonte_raw)
+        url_final = str(item.get("product_link") or item.get("link") or "").strip()
         if any(ext in fonte_norm for ext in FONTES_EXTERNAS_IGNORADAS_SERPAPI):
+            continue
+        if _eh_dominio_estrangeiro(fonte_raw, url_final):
+            continue
+
+        # Bloqueia moeda estrangeira e envio internacional
+        price_raw_str = str(item.get("price") or "")
+        currency_raw_str = str(item.get("currency") or "")
+        if _eh_moeda_nao_brl(price_raw_str, currency_raw_str):
+            continue
+        extensions_str = " ".join(str(e) for e in (item.get("extensions") or []))
+        meta_envio = " ".join(
+            [
+                titulo,
+                str(item.get("delivery") or ""),
+                str(item.get("tag") or ""),
+                str(item.get("snippet") or ""),
+                extensions_str,
+            ]
+        )
+        if _eh_envio_exterior(meta_envio):
             continue
 
         titulo_norm = normalizar_chave(titulo)
@@ -1104,20 +1318,18 @@ def parse_serpapi_shopping_json(
         ):
             continue
 
-        # Para resultados vindos do Google Shopping, exige que o nome do jogo apareça no título
-        # e não contenha termos óbvios de acessório/expansão/sleeve/combo.
+        # Para resultados vindos do Google Shopping, exige que cada palavra do nome
+        # do jogo apareça como palavra inteira no título (evita ex.: "ra" casar com "para").
         titulo_limpo = re.sub(
             r"\b(?:edicao|edizione|inglese|english|pt-br|portugues|espanhol|essential edition)\b",
             " ",
             titulo_norm,
         )
+        tokens_titulo_limpo = set(re.findall(r"[a-z0-9]+", titulo_limpo))
         palavras_chave = [p for p in re.findall(r"[a-z0-9]+", nome_norm) if len(p) >= 2]
-        if palavras_chave and not all(p in titulo_limpo for p in palavras_chave):
+        if palavras_chave and not all(p in tokens_titulo_limpo for p in palavras_chave):
             continue
-        if any(
-            k in titulo_norm
-            for k in ("sleeve", "sleeves", "insert", "expansao", "expansão", "expansion", "promo", "token", " + ")
-        ):
+        if any(k in titulo_norm for k in TERMOS_NAO_FISICOS_SERPAPI):
             continue
 
         preco_val = item.get("extracted_price")
@@ -1128,7 +1340,6 @@ def parse_serpapi_shopping_json(
         if preco is None or preco <= 0:
             continue
 
-        url_final = str(item.get("product_link") or item.get("link") or "").strip()
         if "amazon" in fonte_norm:
             loja = "Amazon"
         elif "mercado livre" in fonte_norm or "mercadolivre" in fonte_norm:
@@ -1180,6 +1391,7 @@ def consultar_serpapi(
             params={
                 "engine": "google_shopping",
                 "q": termo,
+                "google_domain": "google.com.br",
                 "gl": "br",
                 "hl": "pt-br",
                 "api_key": key,
@@ -1336,5 +1548,17 @@ def consultar_todas_lojas_jogo(
                     res.outras_lojas = outra_sp
             except Exception as exc:
                 print(f"[{nome_jogo}] Aviso SerpApi: {exc}")
+
+        # Último recurso: preço manual cadastrado em monitor_lojas/precos_manuais.py
+        if res.menor_oferta() is None:
+            manual = obter_preco_manual(nome_jogo)
+            if manual is not None:
+                res.outras_lojas = OfertaLoja(
+                    loja=manual["loja"],
+                    preco=manual["preco"],
+                    condicao=manual["condicao"],
+                    titulo=manual["jogo"],
+                    url=manual["url"],
+                )
 
     return res

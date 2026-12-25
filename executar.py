@@ -7,7 +7,6 @@ from comparador import (
     sincronizar_jogos_py,
 )
 from monitor_caixas.nerdolada_caixas import (
-    CAMINHO_CAIXAS_CSV,
     avaliar_caixas_premiadas,
     coletar_caixas_premiadas,
     executar_analise_caixas,
@@ -42,7 +41,6 @@ def executar_tudo(
         if enviar_email:
             enviar_email_caixas(
                 caixas,
-                caminho_csv=CAMINHO_CAIXAS_CSV,
                 somente_com_alertas=somente_com_alertas,
             )
         return {"caixas_premiadas": caixas}
@@ -132,7 +130,6 @@ def executar_tudo(
     if enviar_email:
         enviar_email_resumo(
             resumo,
-            caminho_csv=resumo.get("caminho_saida"),
             somente_com_alertas=somente_com_alertas,
         )
 
@@ -198,7 +195,7 @@ def main() -> None:
     parser.add_argument(
         "--enviar-email",
         action="store_true",
-        help="Envia o resumo e comparacao_unificada.csv por e-mail via SMTP.",
+        help="Envia o resumo por e-mail via SMTP.",
     )
     parser.add_argument(
         "--somente-com-alertas",

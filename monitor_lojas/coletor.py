@@ -1,4 +1,5 @@
 import csv
+import os
 import random
 import threading
 import time
@@ -764,7 +765,9 @@ def salvar_csv(
     )
 
     caminho_csv.parent.mkdir(parents=True, exist_ok=True)
-    with caminho_csv.open("w", newline="", encoding="utf-8") as f:
+    tmp_path = caminho_csv.with_suffix(caminho_csv.suffix + ".tmp")
+    with tmp_path.open("w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=CAMPOS_CSV)
         writer.writeheader()
         writer.writerows(linhas_finais)
+    os.replace(tmp_path, caminho_csv)

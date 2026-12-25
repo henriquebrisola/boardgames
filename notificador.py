@@ -2,6 +2,7 @@ import html
 import os
 import re
 import smtplib
+import time
 from datetime import datetime
 from email.message import EmailMessage
 from pathlib import Path
@@ -54,6 +55,14 @@ def _extrair_motivo_nl(motivo_alerta: str) -> str:
 
 def _fmt_num_ptbr(valor: float, casas: int = 2) -> str:
     return f"{valor:,.{casas}f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def _url_curta_txt(url: str) -> str:
+    """Encurta URLs gigantes do Google Shopping no corpo em texto puro."""
+    texto = (url or "").strip()
+    if "google.com/search" in texto and "ibp=oshop" in texto:
+        return "[Google Shopping]"
+    return texto
 
 
 def _fmt_taxa_par(row: dict) -> str:
@@ -516,11 +525,19 @@ def montar_conteudo_email(resumo: dict) -> tuple[str, str, str]:
         for r in alertas_nl_ord:
             prazo = f" | expira em {_fmt_horas(r['horas_restantes'])}" if r.get("horas_restantes") else ""
             taxa_par = _fmt_taxa_par(r)
-            taxa_info = f"{taxa_par} | " if taxa_par else ""
+            motivo_nl = _extrair_motivo_nl(r.get("motivo_alerta", ""))
+            m_vant = re.search(r"\([^)]*\)", motivo_nl)
+            vant_txt = f" {m_vant.group(0)}" if m_vant else ""
+            if taxa_par:
+                detalhe_nl = f"{taxa_par}{vant_txt} | "
+            elif motivo_nl:
+                detalhe_nl = f"{motivo_nl} | "
+            else:
+                detalhe_nl = ""
             partes_txt.append(
                 f"- [{r['origem'].upper()}] {r['jogo']}: {r['valor_nerdoletas']} NL vs "
                 f"{_fmt_brl(r['menor_preco_brl'])} ({r['loja_menor_preco']}){prazo} | "
-                f"{taxa_info}{_extrair_motivo_nl(r.get('motivo_alerta', ''))} | {r['url_nerdolada']}"
+                f"{detalhe_nl}{_url_curta_txt(r['url_nerdolada'])}"
             )
     else:
         partes_txt.append("Nenhuma pechincha em Nerdoletas hoje.")
@@ -540,13 +557,13 @@ def montar_conteudo_email(resumo: dict) -> tuple[str, str, str]:
                 taxa_info = f" | {taxa_par}" if taxa_par else ""
                 partes_txt.append(
                     f"- [{tipo.upper()}] {d['jogo']}: {d['valor_nerdoletas']} NL"
-                    f"{preco_txt}{prazo}{taxa_info} | {d.get('url_nerdolada', '')}"
+                    f"{preco_txt}{prazo}{taxa_info} | {_url_curta_txt(d.get('url_nerdolada', ''))}"
                 )
             else:
                 motivo_fmt = _fmt_brl_em_texto(d.get("motivo_alerta") or "")
                 partes_txt.append(
                     f"- [PREÇO BOM] {d['jogo']}: {_fmt_brl(d['menor_preco_brl'])} "
-                    f"({d['loja_menor_preco']}) | {motivo_fmt} | {d.get('url_menor_preco', '')}"
+                    f"({d['loja_menor_preco']}) | {motivo_fmt} | {_url_curta_txt(d.get('url_menor_preco', ''))}"
                 )
     else:
         partes_txt.append("Nenhum jogo da lista de desejos em leilão, troca ou preço bom hoje.")
@@ -560,7 +577,7 @@ def montar_conteudo_email(resumo: dict) -> tuple[str, str, str]:
         for a in alertas_reais_top:
             motivos_fmt = " | ".join(_fmt_brl_em_texto(m) for m in (a.get("motivos") or []))
             partes_txt.append(
-                f"- {a['jogo']}: {_fmt_brl(a['preco'])} ({a['loja']}) | {motivos_fmt} | {a['url']}"
+                f"- {a['jogo']}: {_fmt_brl(a['preco'])} ({a['loja']}) | {motivos_fmt} | {_url_curta_txt(a['url'])}"
             )
     else:
         partes_txt.append("Nenhum jogo muito barato em R$ hoje.")
@@ -574,7 +591,6 @@ def montar_conteudo_email(resumo: dict) -> tuple[str, str, str]:
         )
     )
 
-    partes_txt.append(f"\n=== CSV ANEXO: comparacao_unificada.csv ({len(linhas)} itens) ===")
     corpo_txt = "\n".join(partes_txt)
 
     # --- Versão HTML (tabelas e badges compatíveis com Gmail claro/escuro) ---
@@ -903,9 +919,8 @@ def montar_conteudo_email(resumo: dict) -> tuple[str, str, str]:
     # Rodapé
     html_parts.append(
         "<tr><td style='padding:16px 24px 20px;border-top:1px solid #e2e8f0;margin-top:12px;'>"
-        f"<div style='font-size:12px;color:#64748b;'>"
-        f"Planilha completa em anexo: <strong>comparacao_unificada.csv</strong> ({len(linhas)} itens ativos fora da coleção). "
-        f"Quanto maior o valor em <strong>R$/NL</strong>, mais suas Nerdoletas rendem naquela troca ou leilão."
+        "<div style='font-size:12px;color:#64748b;'>"
+        "Quanto maior o valor em <strong>R$/NL</strong>, mais suas Nerdoletas rendem naquela troca ou leilão."
         "</div></td></tr>"
         "</table></body></html>"
     )
@@ -916,7 +931,7 @@ def _enviar_smtp(
     assunto: str,
     corpo_txt: str,
     corpo_html: str,
-    anexos: Optional[list[Path]] = None,
+    max_tentativas: int = 3,
 ) -> bool:
     smtp_host = (os.environ.get("SMTP_HOST") or "smtp.gmail.com").strip()
     smtp_port_str = (os.environ.get("SMTP_PORT") or "465").strip()
@@ -940,51 +955,56 @@ def _enviar_smtp(
     msg.set_content(corpo_txt)
     msg.add_alternative(corpo_html, subtype="html")
 
-    for anexo in anexos or []:
-        if isinstance(anexo, Path) and anexo.exists():
-            msg.add_attachment(
-                anexo.read_bytes(),
-                maintype="text",
-                subtype="csv",
-                filename=anexo.name,
-            )
+    ultimo_erro: Optional[Exception] = None
+    for tentativa in range(1, max_tentativas + 1):
+        try:
+            if smtp_port == 465:
+                with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=30) as srv:
+                    srv.login(smtp_user, smtp_pass)
+                    srv.send_message(msg)
+            else:
+                with smtplib.SMTP(smtp_host, smtp_port, timeout=30) as srv:
+                    srv.starttls()
+                    srv.login(smtp_user, smtp_pass)
+                    srv.send_message(msg)
+            print(f"[EMAIL] Resumo enviado para {', '.join(destinatarios)} ({assunto})")
+            return True
+        except (smtplib.SMTPServerDisconnected, TimeoutError, OSError) as exc:
+            ultimo_erro = exc
+            if tentativa < max_tentativas:
+                espera = 5 * tentativa
+                print(
+                    f"[AVISO EMAIL] Falha temporária SMTP ({exc}); "
+                    f"tentando novamente em {espera}s ({tentativa}/{max_tentativas})..."
+                )
+                time.sleep(espera)
+                continue
+            raise
 
-    if smtp_port == 465:
-        with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=30) as srv:
-            srv.login(smtp_user, smtp_pass)
-            srv.send_message(msg)
-    else:
-        with smtplib.SMTP(smtp_host, smtp_port, timeout=30) as srv:
-            srv.starttls()
-            srv.login(smtp_user, smtp_pass)
-            srv.send_message(msg)
-
-    print(f"[EMAIL] Resumo enviado para {', '.join(destinatarios)} ({assunto})")
-    return True
+    if ultimo_erro:
+        raise ultimo_erro
+    return False
 
 
 def enviar_email_caixas(
     caixas: list[dict],
-    caminho_csv: Optional[Path] = None,
     somente_com_alertas: bool = False,
 ) -> bool:
-    """Envia e-mail dedicado com a análise das Caixas Premiadas."""
+    """Envia e-mail dedicado com a análise das Caixas Premiadas (sem anexos CSV)."""
     boas = [c for c in caixas if c.get("vale_a_pena")]
     if somente_com_alertas and not boas:
         print("[EMAIL] Nenhuma caixa recomendada e --somente-com-alertas ativo (envio pulado).")
         return False
     assunto, corpo_txt, corpo_html = montar_conteudo_email_caixas(caixas)
-    anexos = [caminho_csv] if isinstance(caminho_csv, Path) else []
-    return _enviar_smtp(assunto, corpo_txt, corpo_html, anexos=anexos)
+    return _enviar_smtp(assunto, corpo_txt, corpo_html)
 
 
 def enviar_email_resumo(
     resumo: dict,
-    caminho_csv: Optional[Path] = None,
     somente_com_alertas: bool = False,
 ) -> bool:
     """
-    Envia o resumo diário por e-mail via SMTP (padrão Gmail SSL porta 465).
+    Envia o resumo diário por e-mail via SMTP (padrão Gmail SSL porta 465), sem anexos CSV.
     Retorna True se enviou, False se foi pulado (sem alertas ou sem credenciais).
     """
     alertas_reais = resumo.get("alertas_reais") or []
@@ -996,6 +1016,4 @@ def enviar_email_resumo(
         return False
 
     assunto, corpo_txt, corpo_html = montar_conteudo_email(resumo)
-    anexo = caminho_csv or resumo.get("caminho_saida")
-    anexos = [anexo] if isinstance(anexo, Path) else []
-    return _enviar_smtp(assunto, corpo_txt, corpo_html, anexos=anexos)
+    return _enviar_smtp(assunto, corpo_txt, corpo_html)

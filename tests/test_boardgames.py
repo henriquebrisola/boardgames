@@ -436,6 +436,7 @@ class TestColecaoECache(unittest.TestCase):
             self.assertEqual(len(linhas), 1)
             self.assertEqual(linhas[0]["preco"], "350.0")
             self.assertEqual(linhas[0]["preco_anterior_brl"], "450.00")
+            self.assertFalse(csv_path.with_suffix(".csv.tmp").exists())
 
     def test_buscar_ofertas_multi_loja_api_paralelo(self):
         jogos = [
@@ -561,7 +562,7 @@ class TestComparadorUnificado(unittest.TestCase):
                 desejos_tipos,
                 [("leilao", "Ouch!"), ("troca", "Trio"), ("preco_bom", "Ouch!")],
             )
-            self.assertTrue(saida_csv.exists())
+            self.assertFalse(saida_csv.exists())
 
             # Com incluir_colecao=True ambos voltam marcados na_colecao='sim'
             resumo_com_col = comparador.gerar_comparacao_unificada(
@@ -709,16 +710,18 @@ class TestNotificadorEmail(unittest.TestCase):
                 },
                 clear=False,
             ), mock.patch("notificador.smtplib.SMTP_SSL") as smtp_cls:
-                enviado = notificador.enviar_email_resumo(resumo, caminho_csv=csv_path)
+                enviado = notificador.enviar_email_resumo(resumo)
 
             self.assertTrue(enviado)
+            self.assertNotIn("comparacao_unificada.csv", txt)
+            self.assertNotIn("comparacao_unificada.csv", corpo_html)
+            self.assertEqual(txt.count("R$ 0,44/NL"), 1)
             smtp_inst = smtp_cls.return_value.__enter__.return_value
             smtp_inst.login.assert_called_once_with("bot@example.com", "app-password")
             smtp_inst.send_message.assert_called_once()
             msg = smtp_inst.send_message.call_args[0][0]
             anexos = list(msg.iter_attachments())
-            self.assertEqual(len(anexos), 1)
-            self.assertEqual(anexos[0].get_filename(), "comparacao_unificada.csv")
+            self.assertEqual(len(anexos), 0)
 
     def test_pula_envio_quando_sem_alertas_e_somente_com_alertas(self):
         resumo = {"alertas_reais": [], "alertas_nerdoletas": [], "linhas": []}
@@ -823,6 +826,212 @@ class TestNotificadorEmail(unittest.TestCase):
             corpo_html.index("Lista de Desejos (3)"),
             corpo_html.index("Muito barato em Reais"),
         )
+
+    def test_url_curta_txt_e_retry_smtp(self):
+        url_longa = "https://www.google.com/search?ibp=oshop&q=Azul&prds=cid:1234567890"
+        self.assertEqual(notificador._url_curta_txt(url_longa), "[Google Shopping]")
+        self.assertEqual(
+            notificador._url_curta_txt("https://ludopedia.com.br/jogo/azul"),
+            "https://ludopedia.com.br/jogo/azul",
+        )
+
+        with mock.patch.dict(
+            os.environ,
+            {
+                "SMTP_USER": "bot@example.com",
+                "SMTP_PASSWORD": "app-password",
+                "EMAIL_DESTINO": "user@example.com",
+            },
+            clear=False,
+        ), mock.patch(
+            "notificador.smtplib.SMTP_SSL",
+            side_effect=[TimeoutError("timeout transitório"), mock.MagicMock()],
+        ) as smtp_cls, mock.patch("notificador.time.sleep", return_value=None) as sleep_mock:
+            ok = notificador._enviar_smtp("Teste", "txt", "<b>html</b>")
+
+        self.assertTrue(ok)
+        self.assertEqual(smtp_cls.call_count, 2)
+        sleep_mock.assert_called_once_with(5)
+
+    def test_serpapi_bloqueia_digitais_e_locadoras(self):
+        payload = {
+            "shopping_results": [
+                {"title": "Small World Steam Key", "extracted_price": 1.53, "source": "Gamivo", "link": "https://ex/1"},
+                {"title": "Meadow", "extracted_price": 5.35, "source": "Nuuvem", "link": "https://ex/2"},
+                {"title": "Seasons", "extracted_price": 7.00, "source": "Hype Games", "link": "https://ex/3"},
+                {"title": "Dungeon Lords", "extracted_price": 6.99, "source": "xbox.com", "link": "https://ex/4"},
+                {"title": "Istanbul", "extracted_price": 10.00, "source": "Home VR - Locadora", "link": "https://ex/5"},
+                {"title": "Azul - Galápagos", "extracted_price": 219.90, "source": "Amazon.com.br", "link": "https://ex/ok"},
+            ]
+        }
+        amz, ml, outra = lojas.parse_serpapi_shopping_json(payload, "Azul")
+        self.assertIsNotNone(amz)
+        self.assertEqual(amz.preco, 219.90)
+        self.assertIsNone(ml)
+        self.assertIsNone(outra)
+
+    def test_bloqueia_moeda_estrangeira_e_envio_exterior(self):
+        payload = {
+            "shopping_results": [
+                {"title": "Azul", "price": "US$ 35.00", "extracted_price": 35.0, "source": "Loja A", "link": "https://loja.com.br/1"},
+                {"title": "Azul", "price": "$ 45.00", "extracted_price": 45.0, "source": "Loja B", "link": "https://loja.com.br/2"},
+                {"title": "Azul", "price": "€ 29.99", "extracted_price": 29.99, "source": "Loja C", "link": "https://loja.com.br/3"},
+                {"title": "Azul", "price": "R$ 150,00", "currency": "USD", "extracted_price": 150.0, "source": "Loja D", "link": "https://loja.com.br/4"},
+                {"title": "Azul", "price": "R$ 120,00", "extracted_price": 120.0, "source": "Loja E", "delivery": "Envio internacional", "link": "https://loja.com.br/5"},
+                {"title": "Azul", "price": "R$ 110,00", "extracted_price": 110.0, "source": "Shopee", "extensions": ["Compra internacional"], "link": "https://shopee.com.br/6"},
+                {"title": "Azul", "price": "R$ 115,00", "extracted_price": 115.0, "source": "BoardGamesNMore", "link": "https://boardgamesnmore.com/azul"},
+                {"title": "Azul", "price": "R$ 118,00", "extracted_price": 118.0, "source": "Loja UK", "link": "https://store.co.uk/azul"},
+                {"title": "Azul", "price": "R$ 50,00", "extracted_price": 50.0, "source": "ufpb.br", "link": "https://ufpb.br/azul"},
+                {"title": "Azul", "price": "R$ 239,90", "currency": "BRL", "extracted_price": 239.90, "source": "Amazon.com.br", "link": "https://amazon.com.br/azul"},
+            ]
+        }
+        amz, ml, outra = lojas.parse_serpapi_shopping_json(payload, "Azul")
+        self.assertIsNotNone(amz)
+        self.assertEqual(amz.preco, 239.90)
+        self.assertIsNone(ml)
+        self.assertIsNone(outra)
+
+        # Mercado Livre API: bloqueia moeda != BRL e frete internacional (cbt)
+        ml_payload = {
+            "results": [
+                {"title": "Azul Jogo de Tabuleiro", "price": 50.0, "currency_id": "USD", "condition": "new", "permalink": "https://ml/1"},
+                {"title": "Azul Jogo de Tabuleiro", "price": 60.0, "currency_id": "BRL", "condition": "new", "permalink": "https://ml/2", "shipping": {"tags": ["cbt_international"]}},
+                {"title": "Azul Jogo de Tabuleiro", "price": 240.0, "currency_id": "BRL", "condition": "new", "permalink": "https://ml/3", "shipping": {"tags": ["self_service_in"]}},
+            ]
+        }
+        oferta_ml = lojas.parse_ofertas_mercadolivre_api(ml_payload, "Azul")
+        self.assertIsNotNone(oferta_ml)
+        self.assertEqual(oferta_ml.preco, 240.0)
+
+        # Buscapé: bloqueia envio internacional
+        html_bs = """
+        <div>
+          <div data-testid="product-card">
+            <a data-testid="product-card::card" href="/lead?oid=1">
+              <h2 data-testid="product-card::name">Jogo de Tabuleiro Azul</h2>
+              <span>Via Shopee · Compra internacional</span>
+              <div data-testid="product-card::price">R$ 89,90</div>
+            </a>
+          </div>
+          <div data-testid="product-card">
+            <a data-testid="product-card::card" href="/lead?oid=2">
+              <h2 data-testid="product-card::name">Jogo de Tabuleiro Azul</h2>
+              <span>Via Amazon</span>
+              <div data-testid="product-card::price">R$ 249,90</div>
+            </a>
+          </div>
+        </div>
+        """
+        amz_b, _, outra_b = lojas.parse_buscape_html(html_bs, "Azul")
+        self.assertIsNotNone(amz_b)
+        self.assertEqual(amz_b.preco, 249.90)
+        self.assertIsNone(outra_b)
+
+    def test_serpapi_exige_palavra_inteira_e_bloqueia_reposicao(self):
+        payload_ra = {
+            "shopping_results": [
+                {
+                    "title": "Jogo de Ludo de 16 peças - Um Jogo para toda família",
+                    "price": "R$ 43,89",
+                    "extracted_price": 43.89,
+                    "source": "Shopee",
+                    "link": "https://shopee.com.br/ludo",
+                },
+                {
+                    "title": "Rá - Jogo de Tabuleiro - Galápagos",
+                    "price": "R$ 249,90",
+                    "extracted_price": 249.90,
+                    "source": "Amazon.com.br",
+                    "link": "https://amazon.com.br/ra",
+                },
+            ]
+        }
+        amz_ra, ml_ra, outra_ra = lojas.parse_serpapi_shopping_json(payload_ra, "Rá")
+        self.assertIsNone(outra_ra)
+        self.assertIsNone(ml_ra)
+        self.assertIsNotNone(amz_ra)
+        self.assertEqual(amz_ra.preco, 249.90)
+
+        payload_ric = {
+            "shopping_results": [
+                {
+                    "title": "Tabuleiro de Reserva - Ricardo Coração de Leão / RPG",
+                    "price": "R$ 18,00",
+                    "extracted_price": 18.00,
+                    "source": "Shopee",
+                    "link": "https://shopee.com.br/reserva",
+                },
+            ]
+        }
+        self.assertEqual(
+            lojas.parse_serpapi_shopping_json(payload_ric, "Ricardo Coração de Leão"),
+            (None, None, None),
+        )
+
+    def test_preco_manual_ultimo_recurso(self):
+        from monitor_lojas import precos_manuais
+
+        info = precos_manuais.obter_preco_manual("For the Quest: Caçadores de Monstros")
+        self.assertIsNotNone(info)
+        self.assertEqual(info["preco"], 150.0)
+        self.assertEqual(info["loja"], "Preço manual")
+
+        # Só é usado quando nenhuma loja online retorna oferta
+        with mock.patch.object(lojas, "LUDOPEDIA_ACCESS_TOKEN", ""), \
+             mock.patch.object(lojas, "SERPAPI_KEY", ""), \
+             mock.patch.object(lojas, "consultar_buscape", return_value=(None, None, None)), \
+             mock.patch.object(lojas, "consultar_quadradoaocubo", return_value=None), \
+             mock.patch.object(lojas, "consultar_facilshopping", return_value=None):
+            res = lojas.consultar_todas_lojas_jogo(
+                mock.MagicMock(), "For the Quest - Caçadores de Monstros"
+            )
+        melhor = res.menor_oferta()
+        self.assertIsNotNone(melhor)
+        self.assertEqual(melhor.preco, 150.0)
+        self.assertEqual(melhor.loja, "Preço manual")
+
+        # Quando há oferta real online, a loja online tem prioridade sobre o preço manual
+        oferta_real = lojas.OfertaLoja(
+            loja="Quadrado ao Cubo", preco=180.0, condicao="novo",
+            titulo="For the Quest - Caçadores de Monstros", url="https://ex/real",
+        )
+        with mock.patch.object(lojas, "LUDOPEDIA_ACCESS_TOKEN", ""), \
+             mock.patch.object(lojas, "SERPAPI_KEY", ""), \
+             mock.patch.object(lojas, "consultar_buscape", return_value=(None, None, None)), \
+             mock.patch.object(lojas, "consultar_quadradoaocubo", return_value=oferta_real), \
+             mock.patch.object(lojas, "consultar_facilshopping", return_value=None):
+            res_real = lojas.consultar_todas_lojas_jogo(
+                mock.MagicMock(), "For the Quest - Caçadores de Monstros"
+            )
+        self.assertEqual(res_real.menor_oferta().preco, 180.0)
+        self.assertEqual(res_real.menor_oferta().loja, "Quadrado ao Cubo")
+
+    def test_avaliar_alerta_reais_bloqueia_desconto_suspeito(self):
+        falso_positivo = {
+            "menor_preco_brl": 14.00,
+            "mediana_90d_brl": 650.00,
+            "preco_ludopedia_brl": 650.00,
+            "preco_outras_lojas_brl": 14.00,
+        }
+        self.assertEqual(comparador.avaliar_alerta_reais(falso_positivo), [])
+
+        desconto_baixo_abs = {
+            "menor_preco_brl": 19.90,
+            "mediana_90d_brl": 130.00,
+            "preco_ludopedia_brl": 130.00,
+            "preco_outras_lojas_brl": 19.90,
+        }
+        self.assertEqual(comparador.avaliar_alerta_reais(desconto_baixo_abs), [])
+
+        desconto_legitimo = {
+            "menor_preco_brl": 180.00,
+            "mediana_90d_brl": 260.00,
+            "preco_ludopedia_brl": 250.00,
+            "preco_outras_lojas_brl": 180.00,
+        }
+        motivos = comparador.avaliar_alerta_reais(desconto_legitimo)
+        self.assertTrue(any("mediana 90d" in m for m in motivos))
+        self.assertTrue(any("2ª loja" in m for m in motivos))
 
 
 class TestAtualizarTopJogos(unittest.TestCase):
