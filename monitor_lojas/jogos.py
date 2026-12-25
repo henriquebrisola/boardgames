@@ -1074,4 +1074,5 @@ JOGOS: list[ItemJogo] = [
     {"nome": 'Cities', "url": None},
     {"nome": 'Exploding Kittens: Zombie Kittens', "url": None},
     {"nome": 'Fritanga', "url": None},
+    {"nome": 'Acquire', "url": None},
 ]

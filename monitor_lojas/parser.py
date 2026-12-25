@@ -56,6 +56,7 @@ ALIASES_JOGOS: dict[str, str] = {
     "palacios de carrara": "Os Palácios de Carrara: Segunda Edição",
     "os palacios de carrara": "Os Palácios de Carrara: Segunda Edição",
     "palacios de carrara segunda edicao": "Os Palácios de Carrara: Segunda Edição",
+    "mlem": "MLEM: Space Agency",
 }
 
 
@@ -275,9 +276,17 @@ def classificar_condicao(condicao_badge: str, subtitulo: str, titulo: str) -> st
 
 
 def parse_ofertas_api(
-    payload: dict[str, Any], nome_jogo: str, url_fallback: str, debug: bool = True
+    payload: dict[str, Any],
+    nome_jogo: str,
+    url_fallback: str,
+    debug: bool = True,
+    incluir_leiloes: bool = False,
 ) -> list[Oferta]:
-    """Extrai ofertas estruturadas do JSON retornado por /api/v1/anuncios."""
+    """
+    Extrai ofertas estruturadas do JSON retornado por /api/v1/anuncios.
+    Por padrão ignora leilões; quando incluir_leiloes=True (fallback), usa
+    vl_proximo_lance (ou vl_venda) de leilões ativos do jogo base.
+    """
     anuncios = payload.get("anuncios") or []
     ofertas: list[Oferta] = []
     if debug:
@@ -286,7 +295,8 @@ def parse_ofertas_api(
     for item in anuncios:
         if not isinstance(item, dict):
             continue
-        if item.get("fl_leilao") == 1 or item.get("fl_venda") == 0:
+        eh_leilao_item = item.get("fl_leilao") == 1 or item.get("fl_venda") == 0
+        if eh_leilao_item and not incluir_leiloes:
             if debug:
                 print(f"[SKIP leilão] {nome_jogo}: {item.get('nm_produto', '')}")
             continue
@@ -299,7 +309,13 @@ def parse_ofertas_api(
                 print(f"[SKIP jogo_base ({motivo})] {nome_jogo}: titulo='{titulo}'")
             continue
 
-        preco_raw = item.get("vl_venda")
+        if eh_leilao_item:
+            preco_raw = item.get("vl_proximo_lance")
+            if preco_raw is None:
+                preco_raw = item.get("vl_venda")
+        else:
+            preco_raw = item.get("vl_venda")
+
         try:
             preco = float(preco_raw) if preco_raw is not None else None
         except (TypeError, ValueError):
@@ -312,6 +328,8 @@ def parse_ofertas_api(
 
         cond_raw = str(item.get("condicao") or "").strip()
         condicao = classificar_condicao(cond_raw, subtitulo, titulo)
+        if eh_leilao_item:
+            subtitulo = f"[leilão] {subtitulo}".strip()
 
         href = str(item.get("url") or "").strip()
         if href.startswith("/"):

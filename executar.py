@@ -1,5 +1,6 @@
 import argparse
 
+from analise_ia import gerar_analise_ia
 from colecao.ludopedia_colecao import atualizar_colecao_ludopedia, carregar_colecao_csv
 from comparador import (
     gerar_comparacao_unificada,
@@ -38,12 +39,14 @@ def executar_tudo(
     if so_caixas:
         caixas = executar_analise_caixas(consultar_faltantes=True)
         imprimir_resumo_caixas(caixas)
+        analise = gerar_analise_ia({"caixas_premiadas": caixas})
         if enviar_email:
             enviar_email_caixas(
                 caixas,
                 somente_com_alertas=somente_com_alertas,
+                analise_ia=analise,
             )
-        return {"caixas_premiadas": caixas}
+        return {"caixas_premiadas": caixas, "analise_ia": analise}
 
     caixas_coletadas = None
     if not so_comparar:
@@ -128,6 +131,7 @@ def executar_tudo(
             print(f"[AVISO] Falha ao analisar caixas premiadas: {exc}")
 
     if enviar_email:
+        resumo["analise_ia"] = gerar_analise_ia(resumo)
         enviar_email_resumo(
             resumo,
             somente_com_alertas=somente_com_alertas,

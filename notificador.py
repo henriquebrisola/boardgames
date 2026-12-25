@@ -8,6 +8,7 @@ from email.message import EmailMessage
 from pathlib import Path
 from typing import Optional
 
+from analise_ia import gerar_analise_ia
 from monitor_lojas.parser import chave_canonica_jogo
 
 
@@ -131,6 +132,21 @@ def _render_secao_caixas_txt(caixas: list[dict]) -> list[str]:
                     for e in grp.get("escolhidos") or []
                 )
                 linhas.append(f"    - {grp['grupo']} ({grp['max_escolhas']}): {escolhas}")
+        jogos_det = sorted(
+            c.get("jogos_detalhe") or [],
+            key=lambda j: -float(j.get("preco_brl") or 0),
+        )
+        if jogos_det:
+            max_p = max(float(j.get("preco_brl") or 0) for j in jogos_det) or 1.0
+            preco_cx = float(c.get("preco_caixa_brl") or 0)
+            linhas.append(f"  Distribuição de preços ({len(jogos_det)} jogos):")
+            for j in jogos_det:
+                p = float(j.get("preco_brl") or 0)
+                blocos = max(1, int(round((p / max_p) * 16)))
+                tag = "[+]" if p >= preco_cx else ("[!]" if p < preco_cx * 0.5 else "[~]")
+                linhas.append(
+                    f"    {tag} {j.get('jogo')}: {'█' * blocos} {_fmt_brl(p)}"
+                )
         linhas.append(f"  Veredito: {c.get('motivo_veredito', '')} | {c.get('url_caixa', '')}")
     return linhas
 
@@ -275,6 +291,104 @@ def _render_secao_sem_preco_html(
     return "\n".join(partes)
 
 
+def _render_grafico_caixa_html(c: dict, row_bg: str) -> str:
+    """Renderiza gráfico horizontal em HTML/CSS com a distribuição de preços dos jogos da caixa."""
+    jogos_det = sorted(
+        c.get("jogos_detalhe") or [],
+        key=lambda j: -float(j.get("preco_brl") or 0),
+    )
+    if not jogos_det:
+        return ""
+
+    preco_cx = float(c.get("preco_caixa_brl") or 0)
+    max_p = max(float(j.get("preco_brl") or 0) for j in jogos_det) or 1.0
+    media_txt = _fmt_brl(c.get("media_brl")) if c.get("media_brl") is not None else "—"
+
+    linhas_barras: list[str] = []
+    for j in jogos_det:
+        p = float(j.get("preco_brl") or 0)
+        pct = max(4, min(100, int(round((p / max_p) * 100))))
+        if p >= preco_cx:
+            cor_barra = "#16a34a"
+            cor_txt = "#166534"
+        elif p < preco_cx * 0.5:
+            cor_barra = "#dc2626"
+            cor_txt = "#991b1b"
+        else:
+            cor_barra = "#d97706"
+            cor_txt = "#92400e"
+
+        linhas_barras.append(
+            "<tr>"
+            f"<td style='padding:2px 8px 2px 0;font-size:11px;color:#334155;"
+            f"white-space:nowrap;max-width:190px;overflow:hidden;text-overflow:ellipsis;'>"
+            f"{_esc(j.get('jogo'))}</td>"
+            "<td width='100%' style='padding:2px 8px 2px 0;vertical-align:middle;'>"
+            "<div style='background:#e2e8f0;border-radius:4px;height:10px;width:100%;overflow:hidden;'>"
+            f"<div style='background:{cor_barra};height:10px;width:{pct}%;border-radius:4px;'></div>"
+            "</div></td>"
+            f"<td style='padding:2px 0;font-size:11px;font-weight:700;color:{cor_txt};"
+            f"white-space:nowrap;text-align:right;'>{_esc(_fmt_brl(p))}</td>"
+            "</tr>"
+        )
+
+    legenda = (
+        f"<div style='font-size:11px;color:#475569;margin-bottom:6px;'>"
+        f"<strong style='color:#0f172a;'>Distribuição de preços ({len(jogos_det)} jogos)</strong> "
+        f"&bull; Caixa: <strong>{_esc(_fmt_brl(preco_cx))}</strong> &bull; "
+        f"Média: <strong>{_esc(media_txt)}</strong><br>"
+        "<span style='color:#16a34a;'>&#9679;</span> &ge; caixa &nbsp; "
+        "<span style='color:#d97706;'>&#9679;</span> 50%&ndash;99% &nbsp; "
+        "<span style='color:#dc2626;'>&#9679;</span> &lt; 50%</div>"
+    )
+    return (
+        f"<tr style='background:{row_bg};'>"
+        "<td colspan='4' style='padding:8px 12px 12px;border-bottom:1px solid #e2e8f0;'>"
+        f"{legenda}"
+        "<table role='presentation' width='100%' cellpadding='0' cellspacing='0' "
+        "style='border-collapse:collapse;'>"
+        f"{''.join(linhas_barras)}"
+        "</table></td></tr>"
+    )
+
+
+def _render_secao_analise_ia_txt(analise_ia: Optional[dict]) -> list[str]:
+    if not analise_ia:
+        return []
+    pontos = [str(p).strip() for p in (analise_ia.get("pontos") or []) if str(p).strip()]
+    if not pontos:
+        return []
+    fonte = str(analise_ia.get("fonte") or "IA").strip()
+    linhas = [f"\n=== ANÁLISE POR IA ({fonte}) ==="]
+    for p in pontos:
+        linhas.append(f"- {p}")
+    return linhas
+
+
+def _render_secao_analise_ia_html(analise_ia: Optional[dict]) -> str:
+    if not analise_ia:
+        return ""
+    pontos = [str(p).strip() for p in (analise_ia.get("pontos") or []) if str(p).strip()]
+    if not pontos:
+        return ""
+    fonte = str(analise_ia.get("fonte") or "IA").strip()
+    itens_html = "".join(
+        f"<li style='margin:0 0 6px;color:#1e293b;font-size:13px;line-height:1.5;'>{_esc(p)}</li>"
+        for p in pontos
+    )
+    return (
+        "<tr><td style='padding:12px 24px 16px;'>"
+        "<div style='padding:14px 16px;background:#eef2ff;border:1px solid #c7d2fe;"
+        "border-radius:8px;'>"
+        "<div style='font-size:13px;font-weight:700;color:#312e81;margin-bottom:8px;'>"
+        f"Análise por IA "
+        f"<span style='font-size:11px;font-weight:400;color:#4f46e5;'>({ _esc(fonte) })</span>"
+        "</div>"
+        f"<ul style='margin:0;padding-left:18px;'>{itens_html}</ul>"
+        "</div></td></tr>"
+    )
+
+
 def _render_secao_caixas_html(caixas: list[dict], th_style: str, td_style: str) -> str:
     partes: list[str] = [
         "<tr><td style='padding:16px 24px 8px;'>",
@@ -373,12 +487,18 @@ def _render_secao_caixas_html(caixas: list[dict], th_style: str, td_style: str) 
                     f"<strong style='color:#3730a3;'>Melhor caixa possível:</strong> "
                     f"{'<br>'.join(grp_linhas)}</td></tr>"
                 )
+            grafico_html = _render_grafico_caixa_html(c, row_bg)
+            if grafico_html:
+                partes.append(grafico_html)
         partes.append("</tbody></table>")
     partes.append("</td></tr>")
     return "\n".join(partes)
 
 
-def montar_conteudo_email_caixas(caixas: list[dict]) -> tuple[str, str, str]:
+def montar_conteudo_email_caixas(
+    caixas: list[dict],
+    analise_ia: Optional[dict] = None,
+) -> tuple[str, str, str]:
     """Gera e-mail dedicado apenas à análise de Caixas Premiadas."""
     data_str = datetime.now().strftime("%d/%m/%Y")
     boas = sum(1 for c in caixas if c.get("vale_a_pena"))
@@ -394,6 +514,7 @@ def montar_conteudo_email_caixas(caixas: list[dict]) -> tuple[str, str, str]:
     ]
     txt_parts.extend(_render_secao_caixas_txt(caixas))
     txt_parts.extend(_render_secao_sem_preco_txt(jogos_sem_preco, total_jogos))
+    txt_parts.extend(_render_secao_analise_ia_txt(analise_ia))
     corpo_txt = "\n".join(txt_parts)
 
     th_style = (
@@ -429,6 +550,7 @@ def montar_conteudo_email_caixas(caixas: list[dict]) -> tuple[str, str, str]:
             "</td></tr></table></td></tr>",
             _render_secao_caixas_html(caixas, th_style, td_style),
             _render_secao_sem_preco_html(jogos_sem_preco, total_jogos),
+            _render_secao_analise_ia_html(analise_ia),
             "<tr><td style='padding:16px 24px 20px;border-top:1px solid #e2e8f0;'>"
             "<div style='font-size:12px;color:#64748b;'>"
             "Critério: média dos jogos maior que o preço da caixa e menor jogo com pelo menos 50% "
@@ -590,6 +712,7 @@ def montar_conteudo_email(resumo: dict) -> tuple[str, str, str]:
             total_monitorados=total_monitorados,
         )
     )
+    partes_txt.extend(_render_secao_analise_ia_txt(resumo.get("analise_ia")))
 
     corpo_txt = "\n".join(partes_txt)
 
@@ -916,6 +1039,11 @@ def montar_conteudo_email(resumo: dict) -> tuple[str, str, str]:
         )
     )
 
+    # 6º (análise por IA no final do e-mail)
+    analise_html = _render_secao_analise_ia_html(resumo.get("analise_ia"))
+    if analise_html:
+        html_parts.append(analise_html)
+
     # Rodapé
     html_parts.append(
         "<tr><td style='padding:16px 24px 20px;border-top:1px solid #e2e8f0;margin-top:12px;'>"
@@ -989,13 +1117,15 @@ def _enviar_smtp(
 def enviar_email_caixas(
     caixas: list[dict],
     somente_com_alertas: bool = False,
+    analise_ia: Optional[dict] = None,
 ) -> bool:
     """Envia e-mail dedicado com a análise das Caixas Premiadas (sem anexos CSV)."""
     boas = [c for c in caixas if c.get("vale_a_pena")]
     if somente_com_alertas and not boas:
         print("[EMAIL] Nenhuma caixa recomendada e --somente-com-alertas ativo (envio pulado).")
         return False
-    assunto, corpo_txt, corpo_html = montar_conteudo_email_caixas(caixas)
+    analise = analise_ia if analise_ia is not None else gerar_analise_ia({"caixas_premiadas": caixas})
+    assunto, corpo_txt, corpo_html = montar_conteudo_email_caixas(caixas, analise_ia=analise)
     return _enviar_smtp(assunto, corpo_txt, corpo_html)
 
 
@@ -1015,5 +1145,9 @@ def enviar_email_resumo(
         print("[EMAIL] Nenhum alerta detectado e --somente-com-alertas ativo (envio pulado).")
         return False
 
-    assunto, corpo_txt, corpo_html = montar_conteudo_email(resumo)
+    resumo_envio = dict(resumo)
+    if "analise_ia" not in resumo_envio:
+        resumo_envio["analise_ia"] = gerar_analise_ia(resumo_envio)
+
+    assunto, corpo_txt, corpo_html = montar_conteudo_email(resumo_envio)
     return _enviar_smtp(assunto, corpo_txt, corpo_html)

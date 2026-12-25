@@ -1,0 +1,247 @@
+"""
+Gera uma análise executiva por IA (Google Gemini) para o final do e-mail diário.
+
+Quando GEMINI_API_KEY está configurada no .env ou nas variáveis de ambiente,
+consulta a API oficial do Gemini (via requests, sem dependências extras).
+Caso a chave não esteja configurada ou a API falhe, gera automaticamente uma
+análise objetiva baseada nos indicadores coletados.
+"""
+
+import os
+from typing import Optional
+
+import requests
+
+try:
+    from monitor_lojas.config import GEMINI_API_KEY, GEMINI_MODEL
+except ImportError:
+    GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+    GEMINI_MODEL = (
+        os.environ.get("GEMINI_MODEL", "gemini-3-flash-preview").strip()
+        or "gemini-3-flash-preview"
+    )
+
+
+URL_GEMINI_TEMPLATE = (
+    "https://generativelanguage.googleapis.com/v1beta/models/{modelo}:generateContent"
+)
+MODELOS_GEMINI_FALLBACK: tuple[str, ...] = (
+    "gemini-3-flash-preview",
+    "gemini-3.1-flash-lite-preview",
+    "gemini-flash-lite-latest",
+)
+
+
+def _fmt_brl(valor: Optional[float]) -> str:
+    if valor is None:
+        return "—"
+    return f"R$ {valor:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def _montar_contexto_prompt(resumo: dict) -> str:
+    linhas: list[str] = []
+
+    caixas = resumo.get("caixas_premiadas") or []
+    if caixas:
+        linhas.append("CAIXAS PREMIADAS:")
+        for c in caixas:
+            status = "VALE A PENA" if c.get("vale_a_pena") else "NÃO VALE"
+            chance = c.get("chance_acima_preco_pct")
+            chance_txt = f", chance>pago={chance:.1f}%" if chance is not None else ""
+            linhas.append(
+                f"- {c.get('caixa')} [{status}]: preço={_fmt_brl(c.get('preco_caixa_brl'))}, "
+                f"média={_fmt_brl(c.get('media_brl'))}{chance_txt}, "
+                f"menor={c.get('menor_jogo')} ({_fmt_brl(c.get('menor_preco_brl'))}), "
+                f"maior={c.get('maior_jogo')} ({_fmt_brl(c.get('maior_preco_brl'))})"
+            )
+
+    ref_nl = resumo.get("mediana_brl_nl")
+    if ref_nl:
+        linhas.append(
+            f"REFERÊNCIA NERDOLETA: 1 NL ≈ {_fmt_brl(ref_nl)} (R$ 1 ≈ {1.0/ref_nl:.2f} NL, "
+            f"fonte={resumo.get('fonte_referencia_nl', 'trocas')})"
+        )
+
+    alertas_nl = resumo.get("alertas_nerdoletas") or []
+    if alertas_nl:
+        linhas.append(f"ALERTAS EM NERDOLETAS ({len(alertas_nl)}):")
+        for r in alertas_nl[:8]:
+            prazo = f", expira={r['horas_restantes']}h" if r.get("horas_restantes") else ""
+            linhas.append(
+                f"- [{str(r.get('origem') or '').upper()}] {r.get('jogo')}: "
+                f"{r.get('valor_nerdoletas')} NL vs R$ {r.get('menor_preco_brl')} "
+                f"({r.get('loja_menor_preco')}){prazo} | {r.get('motivo_alerta', '')}"
+            )
+
+    desejos = resumo.get("oportunidades_desejos") or []
+    if desejos:
+        linhas.append(f"LISTA DE DESEJOS ({len(desejos)}):")
+        for d in desejos[:8]:
+            linhas.append(
+                f"- [{str(d.get('tipo') or '').upper()}] {d.get('jogo')}: "
+                f"NL={d.get('valor_nerdoletas') or '-'}, R$={d.get('menor_preco_brl') or '-'} "
+                f"({d.get('loja_menor_preco') or '-'})"
+            )
+
+    alertas_r = resumo.get("alertas_reais") or []
+    if alertas_r:
+        linhas.append(f"TOP ALERTAS EM REAIS (total={len(alertas_r)}):")
+        for a in alertas_r[:10]:
+            motivos = "; ".join(a.get("motivos") or [])
+            linhas.append(
+                f"- {a.get('jogo')}: {_fmt_brl(a.get('preco'))} ({a.get('loja')}) | {motivos}"
+            )
+
+    return "\n".join(linhas)
+
+
+def gerar_analise_heuristica(resumo: dict) -> list[str]:
+    """Fallback determinístico em pt-BR quando GEMINI_API_KEY não está configurada."""
+    pontos: list[str] = []
+
+    caixas = resumo.get("caixas_premiadas") or []
+    caixas_boas = [c for c in caixas if c.get("vale_a_pena")]
+    if caixas_boas:
+        melhor = max(
+            caixas_boas,
+            key=lambda c: (c.get("media_brl") or 0.0) - (c.get("preco_caixa_brl") or 0.0),
+        )
+        preco = float(melhor.get("preco_caixa_brl") or 0.0)
+        media = float(melhor.get("media_brl") or 0.0)
+        ganho = media - preco
+        chance = melhor.get("chance_acima_preco_pct")
+        chance_txt = f" e {chance:.1f}% de chance de sair acima do valor pago" if chance is not None else ""
+        pontos.append(
+            f"Caixas Premiadas: {melhor.get('caixa')} está favorável "
+            f"(valor esperado {_fmt_brl(media)} vs {_fmt_brl(preco)}, ganho médio de {_fmt_brl(ganho)}{chance_txt}; "
+            f"piso em {melhor.get('menor_jogo')} por {_fmt_brl(melhor.get('menor_preco_brl'))})."
+        )
+    elif caixas:
+        pontos.append(
+            "Caixas Premiadas: nenhuma caixa ativa passou hoje nos critérios de retorno médio e piso mínimo de 50%."
+        )
+
+    alertas_nl = resumo.get("alertas_nerdoletas") or []
+    if alertas_nl:
+        leiloes_urg = [r for r in alertas_nl if r.get("origem") == "leilao"]
+        if leiloes_urg:
+            top_l = min(
+                leiloes_urg,
+                key=lambda r: float(str(r.get("horas_restantes") or "999").replace(",", ".")),
+            )
+            pontos.append(
+                f"Nerdoletas (urgente): leilão de {top_l.get('jogo')} por {top_l.get('valor_nerdoletas')} NL "
+                f"(vs R$ {top_l.get('menor_preco_brl')} em {top_l.get('loja_menor_preco')}) "
+                f"expira em {top_l.get('horas_restantes')}h."
+            )
+        trocas_nl = [r for r in alertas_nl if r.get("origem") == "troca"]
+        if trocas_nl:
+            top_t = max(
+                trocas_nl,
+                key=lambda r: float(str(r.get("brl_por_nerdoleta") or "0").replace(",", ".")),
+            )
+            pontos.append(
+                f"Melhor troca em Nerdoletas: {top_t.get('jogo')} ({top_t.get('valor_nerdoletas')} NL "
+                f"vs R$ {top_t.get('menor_preco_brl')}), rendendo acima da referência de mercado."
+            )
+
+    desejos = resumo.get("oportunidades_desejos") or []
+    if desejos:
+        nomes = ", ".join(dict.fromkeys(str(d.get("jogo") or "") for d in desejos[:4]))
+        pontos.append(
+            f"Lista de Desejos: {len(desejos)} oportunidade(s) ativa(s) hoje, com destaque para {nomes}."
+        )
+
+    alertas_r = resumo.get("alertas_reais") or []
+    if alertas_r:
+        top_r = alertas_r[0]
+        pontos.append(
+            f"Oportunidades em Reais: {len(alertas_r)} alerta(s) válido(s) após filtros de qualidade "
+            f"(ex.: {top_r.get('jogo')} por {_fmt_brl(top_r.get('preco'))} em {top_r.get('loja')})."
+        )
+
+    if not pontos:
+        pontos.append(
+            "Dia sem grandes destaques fora da curva; vale acompanhar apenas os leilões próximos do encerramento."
+        )
+
+    return pontos
+
+
+def gerar_analise_ia(
+    resumo: dict,
+    api_key: Optional[str] = None,
+    modelo: Optional[str] = None,
+    session: Optional[requests.Session] = None,
+) -> dict:
+    """
+    Retorna {'fonte': str, 'pontos': list[str], 'usou_llm': bool}.
+    Usa Google Gemini quando GEMINI_API_KEY está presente; caso contrário usa análise heurística.
+    """
+    chave = (api_key if api_key is not None else os.environ.get("GEMINI_API_KEY", "") or GEMINI_API_KEY).strip()
+    mod = (modelo or os.environ.get("GEMINI_MODEL", "") or GEMINI_MODEL or MODELOS_GEMINI_FALLBACK[0]).strip()
+
+    if chave:
+        contexto = _montar_contexto_prompt(resumo)
+        prompt = (
+            "Você é um analista especialista em mercado brasileiro de jogos de tabuleiro (board games).\n"
+            "IMPORTANTE sobre Nerdoletas (NL): quanto MAIOR o valor em R$/NL (acima da mediana de referência), "
+            "MAIS VANTAJOSO é comprar/trocar com Nerdoletas, pois cada NL rende mais reais.\n"
+            "Com base exclusivamente nos dados abaixo do monitoramento de hoje, escreva de 3 a 5 tópicos curtos "
+            "e objetivos em português do Brasil (uma linha por tópico, começando com '- ', sem negrito/markdown) "
+            "destacando: (1) veredito prático sobre Caixas Premiadas, (2) melhores oportunidades em Nerdoletas/leilões, "
+            "(3) destaques da Lista de Desejos ou melhores descontos reais em R$, e (4) uma recomendação final de ação.\n\n"
+            f"{contexto}"
+        )
+        sess = session or requests.Session()
+        candidatos_modelos = list(dict.fromkeys([mod, *MODELOS_GEMINI_FALLBACK]))
+        for mod_atual in candidatos_modelos:
+            try:
+                resp = sess.post(
+                    URL_GEMINI_TEMPLATE.format(modelo=mod_atual),
+                    params={"key": chave},
+                    json={
+                        "contents": [{"parts": [{"text": prompt}]}],
+                        "generationConfig": {"temperature": 0.3, "maxOutputTokens": 2500},
+                    },
+                    timeout=30,
+                )
+                if resp.status_code == 200:
+                    dados = resp.json()
+                    cands = dados.get("candidates") or []
+                    partes = (
+                        cands[0].get("content", {}).get("parts", [])
+                        if cands and isinstance(cands[0], dict)
+                        else []
+                    )
+                    texto = "\n".join(
+                        str(p.get("text") or "")
+                        for p in partes
+                        if not p.get("thought")
+                    ).strip()
+                    pontos = [
+                        linha.lstrip("-•* ").strip()
+                        for linha in texto.splitlines()
+                        if linha.strip()
+                    ]
+                    if pontos:
+                        return {
+                            "fonte": f"Gemini ({mod_atual})",
+                            "pontos": pontos[:6],
+                            "usou_llm": True,
+                        }
+                elif resp.status_code in (404, 429, 500, 503):
+                    print(f"[IA] Modelo {mod_atual} retornou HTTP {resp.status_code}; tentando próximo modelo...")
+                    continue
+                else:
+                    print(f"[IA] Gemini retornou HTTP {resp.status_code}; usando análise automática local.")
+                    break
+            except (requests.RequestException, ValueError, KeyError) as exc:
+                print(f"[IA] Falha ao consultar {mod_atual} ({exc}); tentando próximo modelo...")
+                continue
+
+    return {
+        "fonte": "Análise automática",
+        "pontos": gerar_analise_heuristica(resumo),
+        "usou_llm": False,
+    }

@@ -510,6 +510,20 @@ def consultar_ludopedia_api(
             resp2 = _get_ludopedia_com_retry(session, params, headers)
             ofertas = parse_ofertas_api(resp2.json(), nome_busca, url_fallback, debug=debug)
 
+    # Fallback: se não houver venda direta válida, consulta leilões ativos na Ludopedia
+    if not ofertas and APENAS_VENDA_DIRETA:
+        params_leilao = dict(params)
+        params_leilao["tp_anuncio"] = "L"
+        id_jogo_l = params_leilao.get("id_jogo") or _encontrar_id_jogo_exato(payload, nome_busca)
+        if id_jogo_l is not None:
+            params_leilao["id_jogo"] = id_jogo_l
+        if debug:
+            print(f"[FALLBACK LEILÃO API] {nome_jogo}: buscando lances de leilão na Ludopedia.")
+        resp_l = _get_ludopedia_com_retry(session, params_leilao, headers)
+        ofertas = parse_ofertas_api(
+            resp_l.json(), nome_busca, url_fallback, debug=debug, incluir_leiloes=True
+        )
+
     if not ofertas:
         return None
 

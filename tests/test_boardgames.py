@@ -40,6 +40,47 @@ class TestLudopediaParser(unittest.TestCase):
             lp_parser.chave_canonica_jogo("Os Palácios de Carrara"),
             lp_parser.chave_canonica_jogo("Os Palácios de Carrara: Segunda Edição"),
         )
+        self.assertEqual(
+            lp_parser.nome_canonico_jogo("Mlem"),
+            "MLEM: Space Agency",
+        )
+
+    def test_parse_ofertas_api_fallback_leilao(self):
+        payload_venda = {
+            "jogos": [{"id_jogo": 64409, "nm_jogo": "Rebirth"}],
+            "anuncios": [
+                {
+                    "nm_produto": "Conjunto de bolsas compatível com Rebirth",
+                    "fl_venda": 1,
+                    "fl_leilao": 0,
+                    "vl_venda": 69.9,
+                    "condicao": "N",
+                    "url": "https://ludopedia.com.br/produto/1/bolsas",
+                },
+                {
+                    "nm_produto": "Rebirth",
+                    "fl_venda": 1,
+                    "fl_leilao": 1,
+                    "vl_venda": 611,
+                    "vl_proximo_lance": 550,
+                    "condicao": "U",
+                    "sub_titulo": "Pouco usado",
+                    "url": "https://ludopedia.com.br/produto/458509/rebirth",
+                },
+            ],
+        }
+        # Sem incluir_leiloes, ignora leilão e bolsa -> vazio
+        self.assertEqual(
+            lp_parser.parse_ofertas_api(payload_venda, "Rebirth", "u", debug=False),
+            [],
+        )
+        # Com incluir_leiloes=True, usa vl_proximo_lance (550) do jogo base e ignora bolsa
+        ofertas_l = lp_parser.parse_ofertas_api(
+            payload_venda, "Rebirth", "u", debug=False, incluir_leiloes=True
+        )
+        self.assertEqual(len(ofertas_l), 1)
+        self.assertEqual(ofertas_l[0].preco, 550.0)
+        self.assertIn("[leilão]", ofertas_l[0].subtitulo)
 
     def test_motivo_rejeicao_jogo_base(self):
         self.assertIsNone(lp_parser.motivo_rejeicao_jogo_base("Wingspan", "Wingspan", ""))
@@ -1304,9 +1345,82 @@ class TestCaixasPremiadas(unittest.TestCase):
         _, txt, corpo_html = notificador.montar_conteudo_email_caixas(res)
         self.assertIn("À LA CARTE", corpo_html)
         self.assertIn("Melhor caixa possível", corpo_html)
+        self.assertIn("Distribuição de preços", corpo_html)
+        self.assertIn("Distribuição de preços", txt)
         self.assertIn("50,0%", corpo_html)
         self.assertIn("Chance > pago: 50,0% (1/2)", txt)
         self.assertIn("Grande Caro", txt)
+
+    def test_analise_ia_heuristica_e_gemini_no_email(self):
+        import analise_ia
+
+        resumo = {
+            "total_colecao": 20,
+            "filtrados_colecao": 5,
+            "mediana_brl_nl": 0.31,
+            "caixas_premiadas": [
+                {
+                    "caixa": "Caixa Teste",
+                    "preco_caixa_brl": 200.0,
+                    "media_brl": 300.0,
+                    "chance_acima_preco_pct": 75.0,
+                    "jogos_acima_preco": 3,
+                    "jogos_base_calculo": 4,
+                    "menor_jogo": "Jogo A",
+                    "menor_preco_brl": 120.0,
+                    "maior_jogo": "Jogo D",
+                    "maior_preco_brl": 500.0,
+                    "vale_a_pena": True,
+                    "jogos_detalhe": [
+                        {"jogo": "Jogo A", "preco_brl": 120.0, "loja": "L1"},
+                        {"jogo": "Jogo D", "preco_brl": 500.0, "loja": "L2"},
+                    ],
+                }
+            ],
+            "alertas_nerdoletas": [],
+            "alertas_reais": [],
+            "linhas": [],
+        }
+
+        # Sem GEMINI_API_KEY -> usa análise heurística
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": ""}, clear=False):
+            analise_loc = analise_ia.gerar_analise_ia(resumo, api_key="")
+        self.assertFalse(analise_loc["usou_llm"])
+        self.assertTrue(len(analise_loc["pontos"]) >= 1)
+        self.assertIn("Caixa Teste", analise_loc["pontos"][0])
+
+        # Com GEMINI_API_KEY -> chama API do Gemini e renderiza no final do e-mail
+        fake_resp = mock.Mock()
+        fake_resp.status_code = 200
+        fake_resp.json.return_value = {
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [
+                            {"text": "- Caixa Teste apresenta ótimo retorno.\n- Priorize leilões curtos."}
+                        ]
+                    }
+                }
+            ]
+        }
+        fake_sess = mock.Mock()
+        fake_sess.post.return_value = fake_resp
+        analise_llm = analise_ia.gerar_analise_ia(
+            resumo, api_key="fake-gemini-key", modelo="gemini-2.5-flash", session=fake_sess
+        )
+        self.assertTrue(analise_llm["usou_llm"])
+        self.assertEqual(len(analise_llm["pontos"]), 2)
+
+        resumo["analise_ia"] = analise_llm
+        _, txt, corpo_html = notificador.montar_conteudo_email(resumo)
+        self.assertIn("ANÁLISE POR IA (Gemini (gemini-2.5-flash))", txt)
+        self.assertIn("Análise por IA", corpo_html)
+        self.assertIn("Caixa Teste apresenta ótimo retorno.", corpo_html)
+        self.assertIn("Distribuição de preços (2 jogos)", corpo_html)
+        self.assertLess(
+            corpo_html.index("Prioritários sem preço"),
+            corpo_html.index("Análise por IA"),
+        )
 
 
 class TestNerdopediaLeiloes(unittest.TestCase):
