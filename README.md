@@ -143,7 +143,7 @@ py -B executar.py --workers 5                  # Define workers paralelos na col
 
 ### Automação diária e GitHub Pages
 
-O workflow [.github/workflows/monitor_diario.yml](file:///d:/Google%20Drive/Tools/Codes/boardgames/.github/workflows/monitor_diario.yml) executa automaticamente todos os dias às **09:00 (UTC-3)**, em todo `push` na branch `main` e sob demanda (inclusive pelo botão **Atualizar dados** no próprio painel).
+O workflow [.github/workflows/monitor_diario.yml](.github/workflows/monitor_diario.yml) executa automaticamente todos os dias às **09:00 (UTC-3)**, em todo `push` na branch `main` e sob demanda (inclusive pelo botão **Atualizar dados** no próprio painel).
 
 1. **Ativar o GitHub Pages (uma única vez):**
    No repositório do GitHub, acesse **Settings → Pages → Build and deployment → Source** e selecione **GitHub Actions**.
@@ -151,7 +151,7 @@ O workflow [.github/workflows/monitor_diario.yml](file:///d:/Google%20Drive/Tool
    - Obrigatório: `LUDOPEDIA_ACCESS_TOKEN`
    - Opcionais: `LUDOPEDIA_APP_ID`, `LUDOPEDIA_APP_KEY`, `MELI_*`, `SERPAPI_KEY`, `GEMINI_API_KEY`
 3. **Ativar o botão "Atualizar dados" para qualquer acesso anônimo (Cloudflare Worker — gratuito):**
-   - **Pelo painel web da Cloudflare (sem precisar de Node.js):** crie um Worker chamado `boardgames-refresh` em **Compute (Workers) → Workers & Pages**, cole o código de [worker/src/index.js](file:///d:/Google%20Drive/Tools/Codes/boardgames/worker/src/index.js) e configure em **Settings → Variables and Secrets**:
+   - **Pelo painel web da Cloudflare (sem precisar de Node.js):** crie um Worker chamado `boardgames-refresh` em **Compute (Workers) → Workers & Pages**, cole o código de [worker/src/index.js](worker/src/index.js) e configure em **Settings → Variables and Secrets**:
      - Text: `GITHUB_REPO=henriquebrisola/boardgames`, `GITHUB_WORKFLOW=monitor_diario.yml`, `ALLOWED_ORIGIN=https://henriquebrisola.github.io`, `COOLDOWN_MINUTES=10`
      - Secret: `GH_TOKEN` (Fine-grained PAT do GitHub com **Actions: Read and write** apenas no repo `boardgames`)
    - **Ou via CLI (se tiver Node.js):**
