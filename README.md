@@ -37,7 +37,132 @@ Ferramenta em Python para monitorar preços de jogos de tabuleiro base em **múl
      4. **Muito barato em Reais** (Top 10 por padrão com botão *"Mostrar todos"*)
      5. **Cobertura e Jogos sem Preço** (`Prioritários sem preço` e `Cobertura geral`)
      6. **Análise por IA** (via **Google Gemini** `gemini-3-flash-preview` com fallback automático entre modelos, ou análise heurística local)
-   - **Botão "Atualizar dados" (Refresh):** dispara o workflow `monitor_diario.yml` direto pelo navegador usando um Personal Access Token (fine-grained, permissão `Actions: Read and write` no repositório) salvo apenas no `localStorage` do seu navegador, acompanhando o progresso e recarregando a página automaticamente ao terminar.
+   - **Botão "Atualizar dados" (Refresh):** permite atualização anônima com 1 clique via **Cloudflare Worker** (`REFRESH_WEBHOOK_URL`, com CORS e cooldown de 10 min) ou, caso não configurado, via Personal Access Token salvo no `localStorage` do navegador, acompanhando o progresso e recarregando a página automaticamente ao terminar.
+
+---
+
+## Arquitetura e Fluxo
+
+### Arquitetura Geral
+
+```mermaid
+flowchart TD
+    subgraph FontesExternas["Fontes Externas"]
+        LudoAPI["Ludopedia API (Colecao + Anuncios + Fallback Leiloes)"]
+        Varejo["Lojas BR (RadarTabuleiro, Mesa do Rudi, Buscape, Quadrado ao Cubo, Facil Shopping, ML API)"]
+        Serp["SerpApi Google Shopping BR (Fallback)"]
+        Manual["precos_manuais.py (Ultimo Recurso)"]
+        Nerd["Nerdolada (Trocas, Leiloes, Nerdopedia /jogos, Caixas Premiadas)"]
+        Gemini["Google Gemini API (gemini-3-flash-preview + Fallback)"]
+    end
+
+    subgraph Pipeline["Pipeline Python (executar.py)"]
+        Col["colecao/ludopedia_colecao.py (Tenho, Favoritos, Desejos)"]
+        Scrapers["monitor_trocas + monitor_leiloes + monitor_nerdopedia"]
+        Coletor["monitor_lojas/coletor.py (Fila Priorizada + Paralelismo + Cache 24h)"]
+        Filtros["Filtros: Jogo Base, Aliases, Sem Digitais/Locadoras, Apenas BRL, Sem Exterior, Palavra Inteira"]
+        Comparador["comparador.py (Ref. R$/NL, Alertas NL <=24h, Alertas R$ <=70%, Lista de Desejos)"]
+        Caixas["monitor_caixas/nerdolada_caixas.py (Media > Caixa, Menor >=50%, Otimizador A La Carte)"]
+        IA["analise_ia.py (Resumo Executivo IA ou Heuristico)"]
+        Painel["painel_html.py (site/index.html com Secoes Retrateis + Graficos)"]
+    end
+
+    subgraph Nuvem["Automacao e Publicacao"]
+        GHA["GitHub Actions (Cron 09h UTC-3, Push main, Dispatch)"]
+        Pages["GitHub Pages (henriquebrisola.github.io/boardgames)"]
+        Worker["Cloudflare Worker (boardgames-refresh: CORS + Cooldown 10m)"]
+        User["Usuario / Acesso Anonimo (Navegador)"]
+    end
+
+    LudoAPI --> Col
+    LudoAPI --> Coletor
+    Varejo --> Coletor
+    Serp --> Coletor
+    Manual --> Coletor
+    Coletor --> Filtros
+
+    Nerd --> Scrapers
+    Nerd --> Caixas
+
+    Col --> Comparador
+    Scrapers --> Comparador
+    Filtros --> Comparador
+    Filtros --> Caixas
+
+    Comparador --> IA
+    Caixas --> IA
+    Comparador --> Painel
+    Caixas --> Painel
+    IA --> Painel
+
+    GHA --> Pipeline
+    Painel --> Pages
+    User --> Pages
+    User -- "Botao Atualizar dados" --> Worker
+    Worker -- "POST workflow_dispatch + GET status" --> GHA
+```
+
+### Fluxo de Execução Ponta a Ponta (`executar.py`)
+
+```mermaid
+flowchart TD
+    Start(["Inicio: executar.py"]) --> Step1["1. Atualiza Colecao Ludopedia (Tenho, Favoritos, Lista de Desejos)"]
+    Step1 --> Step2["2. Coleta Nerdolada (Trocas, Leiloes, Caixas Premiadas e Nerdopedia /jogos)"]
+    Step2 --> Step3["3. Sincroniza monitor_lojas/jogos.py (mantem historico, ignora Tenho/Favoritos)"]
+    Step3 --> Step4["4. Ordena Fila por Prioridade: Trocas -> Leiloes -> Caixas -> Desejos -> Nerdopedia -> Mais antigos"]
+    Step4 --> Step5["5. Coleta Multi-Loja Paralela (escrita atomica e checkpoints a cada 100 jogos)"]
+
+    Step5 --> FallbackCheck{"Encontrou preco nas lojas principais?"}
+    FallbackCheck -- "Sim" --> SaveCache["Salva em precos_lojas.csv"]
+    FallbackCheck -- "Nao" --> SerpTry["Fallback 1: SerpApi Google Shopping BR (apenas BRL, BR, palavra inteira)"]
+    SerpTry --> SerpFound{"Encontrou na SerpApi?"}
+    SerpFound -- "Sim" --> SaveCache
+    SerpFound -- "Nao" --> ManualTry["Fallback 2: monitor_lojas/precos_manuais.py"]
+    ManualTry --> SaveCache
+
+    SaveCache --> Step6["6. Comparador Unificado: filtra Tenho/Favoritos, calcula Ref. R$/NL via Leiloes Encerrados"]
+    Step6 --> Step7["7. Gera Alertas: Reais (<=70% desconto) + Nerdoletas (Trocas e Leiloes <=24h) + Desejos"]
+    Step7 --> Step8["8. Avalia Caixas Premiadas (Media > Preco, Menor >= 50%, % Chance > Pago, A La Carte)"]
+    Step8 --> Step9["9. Analise por IA (Gemini 3 Flash Preview -> fallback modelos -> analise local)"]
+    Step9 --> Step10["10. Gera site/index.html (6 secoes retrateis fechadas por padrao + graficos por caixa)"]
+    Step10 --> Deploy(["Deploy automatico no GitHub Pages"])
+```
+
+### Sequência do Refresh Anônimo (Cloudflare Worker)
+
+```mermaid
+sequenceDiagram
+    actor Visitante as Visitante Anonimo
+    participant Pages as GitHub Pages (index.html)
+    participant Worker as Cloudflare Worker (GH_TOKEN secreto)
+    participant GH as GitHub Actions API
+
+    Visitante->>Pages: Clica em "Atualizar dados"
+    Pages->>Worker: POST / (Origin: henriquebrisola.github.io)
+    Worker->>Worker: Valida CORS / Origin
+    Worker->>GH: GET /actions/workflows/monitor_diario.yml/runs?per_page=1
+
+    alt Ja existe run em andamento (queued / in_progress)
+        GH-->>Worker: status = in_progress
+        Worker-->>Pages: 200 already_running
+    else Ultimo run terminou ha menos de 10 min
+        GH-->>Worker: updated_at recente
+        Worker-->>Pages: 429 cooldown (aguarde X min)
+    else Liberado para atualizar
+        Worker->>GH: POST /dispatches (ref=main, forcar_precos=true)
+        GH-->>Worker: 204 No Content
+        Worker-->>Pages: 202 started
+    end
+
+    loop Polling a cada 10s
+        Pages->>Worker: GET /status
+        Worker->>GH: GET /runs?per_page=1
+        GH-->>Worker: status / conclusion
+        Worker-->>Pages: JSON { status, conclusion, html_url }
+    end
+
+    Pages->>Pages: status == completed -> window.location.reload()
+```
 
 ---
 
