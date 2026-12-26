@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 import comparador
-import notificador
+import painel_html
 from colecao import ludopedia_colecao as colecao
 from monitor_caixas import nerdolada_caixas
 from monitor_leiloes import nerdolada_leiloes
@@ -648,12 +648,10 @@ class TestNerdoladaScrapers(unittest.TestCase):
         self.assertEqual([a.jogo for a in ativos], ["Ouch!", "Dobro"])
 
 
-class TestNotificadorEmail(unittest.TestCase):
-    def test_montar_e_enviar_email_resumo(self):
+class TestPainelHtml(unittest.TestCase):
+    def test_montar_e_gerar_painel_html_secoes_fechadas_e_refresh(self):
         with tempfile.TemporaryDirectory() as tmp:
-            csv_path = Path(tmp) / "comparacao_unificada.csv"
-            csv_path.write_text("origem,jogo\ntroca,Scout\n", encoding="utf-8")
-
+            saida_html = Path(tmp) / "index.html"
             resumo = {
                 "total_colecao": 35,
                 "filtrados_colecao": 18,
@@ -701,74 +699,51 @@ class TestNotificadorEmail(unittest.TestCase):
                         "brl_por_nerdoleta": "",
                     },
                 ],
-                "caminho_saida": csv_path,
                 "total_jogos_monitorados": 100,
                 "total_jogos_com_preco": 60,
                 "desejos_avaliados": [
                     {"jogo": "Scout", "tem_preco": True},
                     {"jogo": "Desejo Sem Preco", "tem_preco": False},
                 ],
+                "analise_ia": {"fonte": "Análise automática", "pontos": ["Resumo ok."], "usou_llm": False},
             }
 
-            assunto, txt, corpo_html = notificador.montar_conteudo_email(resumo)
-            self.assertIn("2 alerta(s)", assunto)
-            self.assertIn("Wingspan", txt)
+            gerado = painel_html.gerar_painel_html(resumo, caminho_saida=saida_html)
+            self.assertTrue(gerado.exists())
+            self.assertFalse(saida_html.with_suffix(".html.tmp").exists())
+            corpo_html = gerado.read_text(encoding="utf-8")
+
+            # Todas as seções retráteis vêm fechadas por padrão
+            self.assertEqual(corpo_html.count("<details class='accordion'"), 6)
+            self.assertNotIn("<details class='accordion' open", corpo_html)
+            # Botão de refresh e integração com GitHub Actions
+            self.assertIn("id=\"btn-refresh\"", corpo_html)
+            self.assertIn("dispatches", corpo_html)
+            self.assertIn("Wingspan", corpo_html)
             self.assertIn("Scout", corpo_html)
             self.assertIn("2,26 NL/R$", corpo_html)
             self.assertIn("4,09 NL", corpo_html)
             self.assertIn("Ref. (R$ 1)", corpo_html)
-            self.assertIn("Sem preço", corpo_html)
-            self.assertIn(">2<", corpo_html)
             self.assertIn("Prioritários sem preço", corpo_html)
-            self.assertIn(">2/3<", corpo_html)
-            self.assertIn("Cobertura geral", corpo_html)
+            self.assertIn("2/3", corpo_html)
             self.assertIn("60/100", corpo_html)
             self.assertIn("Jogo Sem Preco", corpo_html)
             self.assertIn("Desejo Sem Preco", corpo_html)
-            self.assertLess(
-                corpo_html.index("Caixas Premiadas Nerdolada"),
-                corpo_html.index("Muito barato em Nerdoletas"),
-            )
-            self.assertLess(
-                corpo_html.index("Muito barato em Nerdoletas"),
-                corpo_html.index("Lista de Desejos"),
-            )
-            self.assertLess(
-                corpo_html.index("Lista de Desejos"),
-                corpo_html.index("Muito barato em Reais"),
-            )
-            self.assertLess(
-                corpo_html.index("Muito barato em Reais"),
-                corpo_html.index("Prioritários sem preço"),
-            )
-
-            with mock.patch.dict(
-                os.environ,
-                {
-                    "SMTP_USER": "bot@example.com",
-                    "SMTP_PASSWORD": "app-password",
-                    "EMAIL_DESTINO": "user@example.com",
-                },
-                clear=False,
-            ), mock.patch("notificador.smtplib.SMTP_SSL") as smtp_cls:
-                enviado = notificador.enviar_email_resumo(resumo)
-
-            self.assertTrue(enviado)
-            self.assertNotIn("comparacao_unificada.csv", txt)
+            self.assertIn("Análise por IA", corpo_html)
             self.assertNotIn("comparacao_unificada.csv", corpo_html)
-            self.assertEqual(txt.count("R$ 0,44/NL"), 1)
-            smtp_inst = smtp_cls.return_value.__enter__.return_value
-            smtp_inst.login.assert_called_once_with("bot@example.com", "app-password")
-            smtp_inst.send_message.assert_called_once()
-            msg = smtp_inst.send_message.call_args[0][0]
-            anexos = list(msg.iter_attachments())
-            self.assertEqual(len(anexos), 0)
 
-    def test_pula_envio_quando_sem_alertas_e_somente_com_alertas(self):
-        resumo = {"alertas_reais": [], "alertas_nerdoletas": [], "linhas": []}
-        self.assertFalse(notificador.enviar_email_resumo(resumo, somente_com_alertas=True))
+            # Modo refresh anônimo via Cloudflare Worker (oculta botão de config de token)
+            html_anon = painel_html.montar_painel_html(
+                resumo,
+                refresh_webhook_url="https://boardgames-refresh.example.workers.dev/",
+            )
+            self.assertIn(
+                'const WEBHOOK_URL = "https://boardgames-refresh.example.workers.dev";',
+                html_anon,
+            )
+            self.assertNotIn('id="btn-config-token"', html_anon)
 
-    def test_secao_reais_limita_top_10_mantendo_total(self):
+    def test_secao_reais_oculta_extras_alem_do_top_10_com_botao_mostrar_todos(self):
         alertas = [
             {
                 "jogo": f"Jogo {i:02d}",
@@ -786,15 +761,13 @@ class TestNotificadorEmail(unittest.TestCase):
             "alertas_nerdoletas": [],
             "linhas": [],
         }
-        _, txt, corpo_html = notificador.montar_conteudo_email(resumo)
+        corpo_html = painel_html.montar_painel_html(resumo)
         self.assertIn("Muito barato em Reais (15)", corpo_html)
-        self.assertIn("Top 10 maiores descontos", corpo_html)
+        self.assertIn("Mostrar todos (15)", corpo_html)
         self.assertIn("Jogo 00", corpo_html)
-        self.assertIn("Jogo 09", corpo_html)
-        self.assertNotIn("Jogo 10", corpo_html)
-        self.assertNotIn("Jogo 14", txt)
+        self.assertIn("extra-reais hidden", corpo_html)
 
-    def test_email_exibe_secao_lista_de_desejos(self):
+    def test_painel_exibe_secao_lista_de_desejos(self):
         resumo = {
             "total_colecao": 35,
             "filtrados_colecao": 10,
@@ -847,52 +820,16 @@ class TestNotificadorEmail(unittest.TestCase):
             ],
             "linhas": [],
         }
-        assunto, txt, corpo_html = notificador.montar_conteudo_email(resumo)
-        self.assertIn("3 oportunidade(s) na Lista de Desejos", assunto)
-        self.assertIn("LISTA DE DESEJOS (3)", txt)
-        self.assertIn("Harmonies", txt)
-        self.assertIn("Azul Mini", txt)
-        self.assertIn("Kariba", txt)
+        corpo_html = painel_html.montar_painel_html(resumo)
         self.assertIn("Lista de Desejos (3)", corpo_html)
+        self.assertIn("Harmonies", corpo_html)
+        self.assertIn("Azul Mini", corpo_html)
+        self.assertIn("Kariba", corpo_html)
         self.assertIn("LEILÃO", corpo_html)
         self.assertIn("BARATO EM NL", corpo_html)
         self.assertIn("MELHOR EM R$", corpo_html)
         self.assertIn("PREÇO BOM", corpo_html)
         self.assertIn("Expira em 10h30", corpo_html)
-        self.assertLess(
-            corpo_html.index("Muito barato em Nerdoletas"),
-            corpo_html.index("Lista de Desejos (3)"),
-        )
-        self.assertLess(
-            corpo_html.index("Lista de Desejos (3)"),
-            corpo_html.index("Muito barato em Reais"),
-        )
-
-    def test_url_curta_txt_e_retry_smtp(self):
-        url_longa = "https://www.google.com/search?ibp=oshop&q=Azul&prds=cid:1234567890"
-        self.assertEqual(notificador._url_curta_txt(url_longa), "[Google Shopping]")
-        self.assertEqual(
-            notificador._url_curta_txt("https://ludopedia.com.br/jogo/azul"),
-            "https://ludopedia.com.br/jogo/azul",
-        )
-
-        with mock.patch.dict(
-            os.environ,
-            {
-                "SMTP_USER": "bot@example.com",
-                "SMTP_PASSWORD": "app-password",
-                "EMAIL_DESTINO": "user@example.com",
-            },
-            clear=False,
-        ), mock.patch(
-            "notificador.smtplib.SMTP_SSL",
-            side_effect=[TimeoutError("timeout transitório"), mock.MagicMock()],
-        ) as smtp_cls, mock.patch("notificador.time.sleep", return_value=None) as sleep_mock:
-            ok = notificador._enviar_smtp("Teste", "txt", "<b>html</b>")
-
-        self.assertTrue(ok)
-        self.assertEqual(smtp_cls.call_count, 2)
-        sleep_mock.assert_called_once_with(5)
 
     def test_serpapi_bloqueia_digitais_e_locadoras(self):
         payload = {
@@ -1206,11 +1143,10 @@ class TestCaixasPremiadas(unittest.TestCase):
             self.assertFalse(por_slug["boa-extra"]["vale_a_pena"])
             self.assertFalse(por_slug["ruim-media"]["vale_a_pena"])
 
-            assunto, txt, corpo_html = notificador.montar_conteudo_email_caixas(res)
-            self.assertIn("1 recomendada(s)", assunto)
+            corpo_html = painel_html.montar_painel_html({"caixas_premiadas": res})
             self.assertIn("VALE A PENA", corpo_html)
             self.assertIn("NÃO VALE", corpo_html)
-            self.assertIn("Ruim Menor Metade", txt)
+            self.assertIn("Ruim Menor Metade", corpo_html)
 
     def test_retry_429_e_fallback_cache_caixas(self):
         import requests
@@ -1342,14 +1278,12 @@ class TestCaixasPremiadas(unittest.TestCase):
         self.assertEqual(res[0]["jogos_acima_preco"], 1)
         self.assertEqual(res[0]["menor_jogo"], "Pequeno Ok")
         self.assertEqual(res[0]["maior_jogo"], "Grande Caro")
-        _, txt, corpo_html = notificador.montar_conteudo_email_caixas(res)
+        corpo_html = painel_html.montar_painel_html({"caixas_premiadas": res})
         self.assertIn("À LA CARTE", corpo_html)
         self.assertIn("Melhor caixa possível", corpo_html)
         self.assertIn("Distribuição de preços", corpo_html)
-        self.assertIn("Distribuição de preços", txt)
         self.assertIn("50,0%", corpo_html)
-        self.assertIn("Chance > pago: 50,0% (1/2)", txt)
-        self.assertIn("Grande Caro", txt)
+        self.assertIn("Grande Caro", corpo_html)
 
     def test_analise_ia_heuristica_e_gemini_no_email(self):
         import analise_ia
@@ -1412,9 +1346,9 @@ class TestCaixasPremiadas(unittest.TestCase):
         self.assertEqual(len(analise_llm["pontos"]), 2)
 
         resumo["analise_ia"] = analise_llm
-        _, txt, corpo_html = notificador.montar_conteudo_email(resumo)
-        self.assertIn("ANÁLISE POR IA (Gemini (gemini-2.5-flash))", txt)
+        corpo_html = painel_html.montar_painel_html(resumo)
         self.assertIn("Análise por IA", corpo_html)
+        self.assertIn("Gemini (gemini-2.5-flash)", corpo_html)
         self.assertIn("Caixa Teste apresenta ótimo retorno.", corpo_html)
         self.assertIn("Distribuição de preços (2 jogos)", corpo_html)
         self.assertLess(

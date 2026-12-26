@@ -40,12 +40,15 @@ SERPAPI_KEY: str = (
     os.environ.get("SERPAPI_KEY", "") or os.environ.get("SERPAPI_API_KEY", "")
 ).strip()
 
-# Chave opcional do Google Gemini para análise por IA no final do e-mail
+# Chave opcional do Google Gemini para análise por IA no painel
 GEMINI_API_KEY: str = os.environ.get("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL: str = (
     os.environ.get("GEMINI_MODEL", "gemini-3-flash-preview").strip()
     or "gemini-3-flash-preview"
 )
+
+# URL opcional do Cloudflare Worker para permitir refresh anônimo no GitHub Pages
+REFRESH_WEBHOOK_URL: str = os.environ.get("REFRESH_WEBHOOK_URL", "").strip().rstrip("/")
 
 # Fallback para Playwright caso não haja ACCESS_TOKEN da API da Ludopedia
 USAR_PLAYWRIGHT: bool = True

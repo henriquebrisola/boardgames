@@ -1,4 +1,4 @@
-name: Monitor Diário de Board Games
+name: Monitor Diário de Board Games (GitHub Pages)
 
 on:
   push:
@@ -17,18 +17,23 @@ on:
         description: "Forçar recoleta completa de preços nas lojas (--force)"
         type: boolean
         default: true
-      somente_com_alertas:
-        description: "Enviar e-mail apenas quando houver alertas"
-        type: boolean
-        default: false
 
 permissions:
   contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
 
 jobs:
-  monitorar-e-notificar:
+  monitorar-e-publicar:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
 
     steps:
       - name: Checkout do repositório
@@ -56,7 +61,7 @@ jobs:
           restore-keys: |
             precos-lojas-
 
-      - name: Executar coleta, comparação e envio de e-mail
+      - name: Executar coleta, comparação e gerar painel HTML
         env:
           LUDOPEDIA_ACCESS_TOKEN: ${{ secrets.LUDOPEDIA_ACCESS_TOKEN }}
           LUDOPEDIA_APP_ID: ${{ secrets.LUDOPEDIA_APP_ID }}
@@ -69,33 +74,24 @@ jobs:
           MELI_REFRESH_TOKEN: ${{ secrets.MELI_REFRESH_TOKEN }}
           SERPAPI_KEY: ${{ secrets.SERPAPI_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          SMTP_HOST: ${{ secrets.SMTP_HOST }}
-          SMTP_PORT: ${{ secrets.SMTP_PORT }}
-          SMTP_USER: ${{ secrets.SMTP_USER }}
-          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
-          EMAIL_DESTINO: ${{ secrets.EMAIL_DESTINO }}
+          REFRESH_WEBHOOK_URL: ${{ vars.REFRESH_WEBHOOK_URL || secrets.REFRESH_WEBHOOK_URL }}
         run: |
-          ARGS="--enviar-email"
+          ARGS=""
           if [ "${{ inputs.so_caixas }}" = "true" ]; then
-            ARGS="--so-caixas $ARGS"
+            ARGS="--so-caixas"
           elif [ "${{ github.event_name }}" = "schedule" ] || [ "${{ inputs.forcar_precos }}" = "true" ]; then
-            ARGS="$ARGS --force"
-          fi
-          if [ "${{ inputs.somente_com_alertas }}" = "true" ]; then
-            ARGS="$ARGS --somente-com-alertas"
+            ARGS="--force"
           fi
           python executar.py $ARGS
 
-      - name: Publicar CSVs gerados como artifact
-        if: always()
-        uses: actions/upload-artifact@v4
+      - name: Configurar GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Empacotar painel para o GitHub Pages
+        uses: actions/upload-pages-artifact@v3
         with:
-          name: resultados-boardgames-${{ github.run_id }}
-          retention-days: 14
-          path: |
-            colecao/saida/colecao_ludopedia.csv
-            monitor_lojas/saida/precos_lojas.csv
-            monitor_trocas/saida/*.csv
-            monitor_leiloes/saida/*.csv
-            monitor_caixas/saida/*.csv
-            monitor_nerdopedia/saida/*.csv
+          path: site
+
+      - name: Publicar no GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

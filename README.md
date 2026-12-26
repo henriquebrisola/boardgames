@@ -1,6 +1,6 @@
 # Monitor e Comparador Unificado de Board Games
 
-Ferramenta em Python para monitorar preços de jogos de tabuleiro base em **múltiplas lojas brasileiras**, cruzar com o **Mercado de Trocas**, **Leilões**, **Nerdopedia** e **Caixas Premiadas** da **Nerdolada**, filtrar sua coleção da **Ludopedia** (`Tenho` e `Favoritos`), destacar a **Lista de Desejos** e enviar um **resumo diário por e-mail** com gráfico de distribuição de preços das caixas e análise por IA.
+Ferramenta em Python para monitorar preços de jogos de tabuleiro base em **múltiplas lojas brasileiras**, cruzar com o **Mercado de Trocas**, **Leilões**, **Nerdopedia** e **Caixas Premiadas** da **Nerdolada**, filtrar sua coleção da **Ludopedia** (`Tenho` e `Favoritos`), destacar a **Lista de Desejos** e publicar um **painel HTML interativo no GitHub Pages** com seções retráteis, gráficos por caixa, análise por IA e botão de atualização sob demanda.
 
 ---
 
@@ -28,16 +28,16 @@ Ferramenta em Python para monitorar preços de jogos de tabuleiro base em **múl
    - **Em Reais (`REAIS`):** alerta quando há queda `>= 15%` frente à coleta anterior, `>= 20%` abaixo da mediana 90d ou `>= 20%` abaixo da 2ª loja — com teto de sanidade descartando descontos suspeitos (`> 70%` ou `< R$ 25` frente à referência `> R$ 120`).
    - **Em Nerdoletas (`NERDOLETAS`):** considera todas as trocas e apenas leilões que expiram em até **24h**, alertando quando `R$/NL` supera em `>= 35%` a mediana de referência.
 
-5. **E-mail HTML/Texto (`notificador.py` + `analise_ia.py`):**
-   - Enviado **sem anexos CSV** (e sem gerar `comparacao_unificada.csv`), com retry automático SMTP em falhas transitórias.
-   - Ordem das seções:
-     1. **Cards de resumo** (`Alertas NL`, `Alertas R$`, `Ref. 1 NL`, `Ref. R$ 1`, `Sem preço`)
-     2. **Caixas Premiadas Nerdolada** — inclui **gráfico horizontal de distribuição de preços** de cada jogo da caixa (verde `>= caixa`, âmbar `50%–99%`, vermelho `< 50%`)
-     3. **Muito barato em Nerdoletas** (`R$/NL · NL/R$`)
-     4. **Lista de Desejos**
-     5. **Muito barato em Reais** (Top 10 maiores descontos, mantendo o total no card e título)
-     6. **Cards finais de precificação** (`Prioritários sem preço` e `Cobertura geral`) + lista de prioritários sem preço
-     7. **Análise por IA** no final do e-mail (via **Google Gemini** `gemini-3-flash-preview` com fallback automático entre modelos quando `GEMINI_API_KEY` está configurada, ou análise heurística local caso contrário).
+5. **Painel HTML Interativo no GitHub Pages (`painel_html.py` + `analise_ia.py`):**
+   - Gera `site/index.html` e publica automaticamente em **`https://henriquebrisola.github.io/boardgames/`** (sem envio de e-mail nem anexos CSV).
+   - **Todas as seções vêm fechadas por padrão** (`<details>/<summary>`) para você abrir apenas o que quiser analisar, com botões **Abrir todas / Fechar todas**, **KPIs clicáveis** e **filtro de busca em tempo real**:
+     1. **Caixas Premiadas Nerdolada** — com **gráfico de distribuição de preços** de cada jogo (verde `>= caixa`, âmbar `50%–99%`, vermelho `< 50%`)
+     2. **Muito barato em Nerdoletas** (`R$/NL · NL/R$`)
+     3. **Lista de Desejos**
+     4. **Muito barato em Reais** (Top 10 por padrão com botão *"Mostrar todos"*)
+     5. **Cobertura e Jogos sem Preço** (`Prioritários sem preço` e `Cobertura geral`)
+     6. **Análise por IA** (via **Google Gemini** `gemini-3-flash-preview` com fallback automático entre modelos, ou análise heurística local)
+   - **Botão "Atualizar dados" (Refresh):** dispara o workflow `monitor_diario.yml` direto pelo navegador usando um Personal Access Token (fine-grained, permissão `Actions: Read and write` no repositório) salvo apenas no `localStorage` do seu navegador, acompanhando o progresso e recarregando a página automaticamente ao terminar.
 
 ---
 
@@ -45,15 +45,18 @@ Ferramenta em Python para monitorar preços de jogos de tabuleiro base em **múl
 
 ```text
 boardgames/
-├── executar.py                       # Comando único (executa tudo de ponta a ponta)
+├── executar.py                       # Comando único (executa tudo e gera site/index.html)
 ├── comparador.py                     # Comparação unificada, filtro da coleção e alertas
-├── notificador.py                    # E-mail HTML/texto com gráficos, cards e retry SMTP
+├── painel_html.py                    # Gerador do painel HTML interativo (GitHub Pages)
 ├── analise_ia.py                     # Análise executiva por IA (Gemini + fallback automático)
 ├── requirements.txt                  # Dependências Python (requests, beautifulsoup4)
 ├── .github/workflows/
-│   └── monitor_diario.yml            # Automação diária no GitHub Actions (09:00 UTC-3)
+│   └── monitor_diario.yml            # Automação diária + deploy no GitHub Pages
+├── worker/                           # Cloudflare Worker para refresh anônimo (sem token no navegador)
+│   ├── wrangler.jsonc
+│   └── src/index.js
 ├── .env                              # Credenciais locais (ignorado no .gitignore)
-├── .gitignore                        # Ignora *.csv, __pycache__, .env e caches temporários
+├── .gitignore                        # Ignora *.csv, site/, __pycache__, .env e caches
 ├── colecao/
 │   ├── ludopedia_colecao.py          # Consulta oficial (Tenho, Favoritos e Lista de Desejos)
 │   └── saida/
@@ -100,13 +103,6 @@ LUDOPEDIA_APP_KEY=...
 LUDOPEDIA_ACCESS_TOKEN=...
 LUDOPEDIA_USUARIO=hickbrisola
 
-# E-mail (SMTP Gmail com Senha de App)
-SMTP_HOST=smtp.gmail.com
-SMTP_PORT=465
-SMTP_USER=seuemail@gmail.com
-SMTP_PASSWORD=xxxx xxxx xxxx xxxx
-EMAIL_DESTINO=seuemail@gmail.com
-
 # Opcionais
 MELI_CLIENT_ID=...
 MELI_CLIENT_SECRET=...
@@ -126,42 +122,47 @@ Execute sempre a partir da raiz (`boardgames/`).
 ### Comando único (recomendado)
 
 ```bash
-py -B executar.py --enviar-email
+py -B executar.py
 ```
+
+Ao terminar, abra `site/index.html` no navegador.
 
 Opções úteis:
 ```bash
 py -B executar.py --force                      # Ignora cache de 24h e recoleta todos os preços
-py -B executar.py --so-comparar                # Recalcula alertas usando os CSVs locais em cache
-py -B executar.py --so-caixas --enviar-email   # Executa apenas a análise das Caixas Premiadas
+py -B executar.py --so-comparar                # Recalcula alertas e regenera site/index.html com os CSVs locais
+py -B executar.py --so-caixas                  # Executa apenas a análise das Caixas Premiadas e gera o painel
 py -B executar.py --sem-caixas                 # Pula a análise das Caixas Premiadas
 py -B executar.py --sem-nerdopedia             # Pula a coleta de médias em /jogos
+py -B executar.py --sem-painel                 # Não gera site/index.html
 py -B executar.py --ordenar expiracao          # Ordena priorizando leilões próximos do vencimento
 py -B executar.py --incluir-colecao            # Mantém jogos de Tenho e Favoritos nos resultados
 py -B executar.py --apenas-ludopedia           # Consulta apenas a Ludopedia
 py -B executar.py --workers 5                  # Define workers paralelos na coleta multi-loja
-py -B executar.py --enviar-email --somente-com-alertas
 ```
 
-### Automação diária na nuvem (GitHub Actions)
+### Automação diária e GitHub Pages
 
-O workflow [.github/workflows/monitor_diario.yml](file:///d:/Google%20Drive/Tools/Codes/boardgames/.github/workflows/monitor_diario.yml) executa automaticamente todos os dias às **09:00 (UTC-3)**, em todo `push` na branch `main` e sob demanda (`workflow_dispatch`, com opção de rodar apenas **Caixas Premiadas**).
+O workflow [.github/workflows/monitor_diario.yml](file:///d:/Google%20Drive/Tools/Codes/boardgames/.github/workflows/monitor_diario.yml) executa automaticamente todos os dias às **09:00 (UTC-3)**, em todo `push` na branch `main` e sob demanda (inclusive pelo botão **Atualizar dados** no próprio painel).
 
-Configure em **Settings → Secrets and variables → Actions**:
-- Obrigatórios: `LUDOPEDIA_ACCESS_TOKEN`, `SMTP_USER`, `SMTP_PASSWORD`, `EMAIL_DESTINO`
-- Opcionais: `LUDOPEDIA_APP_ID`, `LUDOPEDIA_APP_KEY`, `MELI_*`, `SERPAPI_KEY`, `GEMINI_API_KEY`, `SMTP_HOST`, `SMTP_PORT`
-
-### Scripts individuais
-
-```bash
-py -B colecao/ludopedia_colecao.py
-py -B -m monitor_lojas.atualizar_top_jogos          # adiciona Top 1000 da Ludopedia (sem remover)
-py -B -m monitor_lojas.main --jogo "Wingspan" --force
-py -B monitor_trocas/nerdolada_trocas.py
-py -B monitor_leiloes/nerdolada_leiloes.py
-py -B monitor_nerdopedia/nerdolada_jogos.py
-py -B monitor_caixas/nerdolada_caixas.py
-```
+1. **Ativar o GitHub Pages (uma única vez):**
+   No repositório do GitHub, acesse **Settings → Pages → Build and deployment → Source** e selecione **GitHub Actions**.
+2. **Secrets do repositório** (**Settings → Secrets and variables → Actions**):
+   - Obrigatório: `LUDOPEDIA_ACCESS_TOKEN`
+   - Opcionais: `LUDOPEDIA_APP_ID`, `LUDOPEDIA_APP_KEY`, `MELI_*`, `SERPAPI_KEY`, `GEMINI_API_KEY`
+3. **Ativar o botão "Atualizar dados" para qualquer acesso anônimo (Cloudflare Worker — gratuito):**
+   - **Pelo painel web da Cloudflare (sem precisar de Node.js):** crie um Worker chamado `boardgames-refresh` em **Compute (Workers) → Workers & Pages**, cole o código de [worker/src/index.js](file:///d:/Google%20Drive/Tools/Codes/boardgames/worker/src/index.js) e configure em **Settings → Variables and Secrets**:
+     - Text: `GITHUB_REPO=henriquebrisola/boardgames`, `GITHUB_WORKFLOW=monitor_diario.yml`, `ALLOWED_ORIGIN=https://henriquebrisola.github.io`, `COOLDOWN_MINUTES=10`
+     - Secret: `GH_TOKEN` (Fine-grained PAT do GitHub com **Actions: Read and write** apenas no repo `boardgames`)
+   - **Ou via CLI (se tiver Node.js):**
+     ```bash
+     cd worker
+     npx wrangler login
+     npx wrangler secret put GH_TOKEN
+     npx wrangler deploy
+     ```
+   - Copie a URL gerada (`https://boardgames-refresh.<seu-subdominio>.workers.dev`) e cadastre no GitHub em **Settings → Secrets and variables → Actions → Variables** como `REFRESH_WEBHOOK_URL`.
+   - A partir daí, qualquer visitante pode clicar em **↻ Atualizar dados** sem login/token, protegido por CORS e cooldown de 10 minutos. *(Sem `REFRESH_WEBHOOK_URL`, o botão usa automaticamente o fallback com token salvo no `localStorage`.)*
 
 ---
 

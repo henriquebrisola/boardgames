@@ -18,7 +18,7 @@ from monitor_lojas.config import LUDOPEDIA_ACCESS_TOKEN, MAX_WORKERS
 from monitor_lojas.main import executar_monitoramento
 from monitor_nerdopedia.nerdolada_jogos import coletar_medias_leilao_nerdolada
 from monitor_trocas.nerdolada_trocas import executar_coleta_trocas
-from notificador import enviar_email_caixas, enviar_email_resumo
+from painel_html import CAMINHO_PAINEL_HTML, gerar_painel_html
 
 
 def executar_tudo(
@@ -32,21 +32,19 @@ def executar_tudo(
     incluir_encerrados: bool = False,
     apenas_ludopedia: bool = False,
     ordenar_por: str = "oportunidade",
-    enviar_email: bool = False,
-    somente_com_alertas: bool = False,
+    sem_painel: bool = False,
     max_workers: int = MAX_WORKERS,
 ) -> dict:
     if so_caixas:
         caixas = executar_analise_caixas(consultar_faltantes=True)
         imprimir_resumo_caixas(caixas)
-        analise = gerar_analise_ia({"caixas_premiadas": caixas})
-        if enviar_email:
-            enviar_email_caixas(
-                caixas,
-                somente_com_alertas=somente_com_alertas,
-                analise_ia=analise,
-            )
-        return {"caixas_premiadas": caixas, "analise_ia": analise}
+        resumo_cx = {
+            "caixas_premiadas": caixas,
+            "analise_ia": gerar_analise_ia({"caixas_premiadas": caixas}),
+        }
+        if not sem_painel:
+            gerar_painel_html(resumo_cx, caminho_saida=CAMINHO_PAINEL_HTML)
+        return resumo_cx
 
     caixas_coletadas = None
     if not so_comparar:
@@ -130,12 +128,9 @@ def executar_tudo(
         except Exception as exc:
             print(f"[AVISO] Falha ao analisar caixas premiadas: {exc}")
 
-    if enviar_email:
+    if not sem_painel:
         resumo["analise_ia"] = gerar_analise_ia(resumo)
-        enviar_email_resumo(
-            resumo,
-            somente_com_alertas=somente_com_alertas,
-        )
+        gerar_painel_html(resumo, caminho_saida=CAMINHO_PAINEL_HTML)
 
     return resumo
 
@@ -197,14 +192,9 @@ def main() -> None:
         help="Ordenação da saída unificada (padrão: oportunidade).",
     )
     parser.add_argument(
-        "--enviar-email",
+        "--sem-painel",
         action="store_true",
-        help="Envia o resumo por e-mail via SMTP.",
-    )
-    parser.add_argument(
-        "--somente-com-alertas",
-        action="store_true",
-        help="Com --enviar-email, só envia o e-mail quando houver alertas de preço barato.",
+        help="Não gera o painel HTML interativo em site/index.html.",
     )
     parser.add_argument(
         "--workers",
@@ -225,8 +215,7 @@ def main() -> None:
         incluir_encerrados=args.incluir_encerrados,
         apenas_ludopedia=args.apenas_ludopedia,
         ordenar_por=args.ordenar,
-        enviar_email=args.enviar_email,
-        somente_com_alertas=args.somente_com_alertas,
+        sem_painel=args.sem_painel,
         max_workers=args.workers,
     )
 

@@ -1,0 +1,18 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "boardgames-refresh",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-26",
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "vars": {
+    "GITHUB_REPO": "henriquebrisola/boardgames",
+    "GITHUB_WORKFLOW": "monitor_diario.yml",
+    "ALLOWED_ORIGIN": "https://henriquebrisola.github.io",
+    "COOLDOWN_MINUTES": "10"
+  }
+}
