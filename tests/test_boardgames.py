@@ -717,6 +717,7 @@ class TestPainelHtml(unittest.TestCase):
             self.assertEqual(corpo_html.count("<details class='accordion'"), 6)
             self.assertNotIn("<details class='accordion' open", corpo_html)
             # Botão de refresh e integração com GitHub Actions
+            self.assertIn('id="updated-at" datetime="', corpo_html)
             self.assertIn("id=\"btn-refresh\"", corpo_html)
             self.assertIn("dispatches", corpo_html)
             self.assertIn("Wingspan", corpo_html)

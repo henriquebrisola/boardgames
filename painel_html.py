@@ -14,7 +14,7 @@ Recursos:
 import html
 import os
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -554,7 +554,9 @@ def montar_painel_html(
     ref_nl = resumo.get("mediana_brl_nl")
     analise_ia = resumo.get("analise_ia")
 
-    agora_str = datetime.now().strftime("%d/%m/%Y às %H:%M")
+    agora_utc = datetime.now(timezone.utc)
+    agora_iso = agora_utc.isoformat(timespec="seconds").replace("+00:00", "Z")
+    agora_fallback = agora_utc.strftime("%d/%m/%Y às %H:%M UTC")
     repo_slug = (repo or os.environ.get("GITHUB_REPOSITORY") or GITHUB_REPO_PADRAO).strip()
     webhook_url = (
         refresh_webhook_url
@@ -845,7 +847,7 @@ def montar_painel_html(
       <div>
         <h1>Board Games — Painel Diário</h1>
         <div class="header-sub">
-          Atualizado em <strong>{_esc(agora_str)}</strong> &bull;
+          Atualizado em <strong><time id="updated-at" datetime="{_esc(agora_iso)}">{_esc(agora_fallback)}</time></strong> &bull;
           Coleção filtrada: {_esc(resumo.get('total_colecao', 0))} jogos
           ({_esc(resumo.get('filtrados_colecao', 0))} anúncios ignorados)
         </div>
@@ -934,6 +936,22 @@ def montar_painel_html(
       const WORKFLOW = "{_esc(workflow)}";
       const WEBHOOK_URL = "{_esc(webhook_url)}";
       const TOKEN_KEY = "bg_gh_actions_token";
+
+      const elUpdated = document.getElementById("updated-at");
+      if (elUpdated && elUpdated.dateTime) {{
+        const dt = new Date(elUpdated.dateTime);
+        if (!Number.isNaN(dt.getTime())) {{
+          const dataFmt = new Intl.DateTimeFormat("pt-BR", {{
+            day: "2-digit", month: "2-digit", year: "numeric"
+          }}).format(dt);
+          const horaFmt = new Intl.DateTimeFormat("pt-BR", {{
+            hour: "2-digit", minute: "2-digit", hour12: false
+          }}).format(dt);
+          const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+          elUpdated.textContent = dataFmt + " às " + horaFmt;
+          if (tz) elUpdated.title = "Fuso do navegador: " + tz;
+        }}
+      }}
 
       const accordions = () => Array.from(document.querySelectorAll("details.accordion"));
       document.getElementById("btn-open-all").addEventListener("click", () => {{
