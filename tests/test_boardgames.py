@@ -492,6 +492,72 @@ class TestColecaoECache(unittest.TestCase):
             )
             self.assertEqual(len(pendentes_force), 1)
 
+            # Orçamento escalonado (max_jogos): preserva 100% dos prioritários (rank <= 2) e limita catálogo
+            jogos_lote = [
+                {"nome": "TrocaA", "url": None},
+                {"nome": "CaixaB", "url": None},
+                {"nome": "Cat1", "url": None},
+                {"nome": "Cat2", "url": None},
+                {"nome": "Cat3", "url": None},
+            ]
+            pend_lote, _, _ = coletor.filtrar_jogos_para_atualizar(
+                jogos_lote,
+                csv_path,
+                horas_minimas=24.0,
+                prioridades={"TrocaA": 0, "CaixaB": 2},
+                max_jogos=3,
+            )
+            self.assertEqual([j["nome"] for j in pend_lote], ["TrocaA", "CaixaB", "Cat1"])
+
+    def test_ludopedia_aimd_e_fallback_leilao_seletivo(self):
+        lojas.resetar_cooldown_ludopedia()
+        self.assertEqual(lojas._ludopedia_intervalo_atual, lojas.LUDOPEDIA_MIN_INTERVAL_SEGUNDOS)
+
+        # 429 aumenta intervalo multiplicativamente (x1.5)
+        lojas._registrar_cooldown_ludopedia()
+        self.assertAlmostEqual(
+            lojas._ludopedia_intervalo_atual,
+            round(lojas.LUDOPEDIA_MIN_INTERVAL_SEGUNDOS * 1.5, 3),
+            places=3,
+        )
+
+        # 25 sucessos consecutivos reduzem gradualmente (-0.05s)
+        intervalo_pos_429 = lojas._ludopedia_intervalo_atual
+        for _ in range(25):
+            lojas._registrar_sucesso_ludopedia()
+        self.assertAlmostEqual(
+            lojas._ludopedia_intervalo_atual,
+            round(intervalo_pos_429 - 0.05, 3),
+            places=3,
+        )
+        lojas.resetar_cooldown_ludopedia()
+
+        # Fallback de leilão seletivo: quando permitir_fallback_leilao=False e sem id_jogo, faz só 1 chamada
+        fake_resp = mock.Mock()
+        fake_resp.status_code = 200
+        fake_resp.json.return_value = {"jogos": [], "anuncios": []}
+        with mock.patch.object(lojas, "_get_ludopedia_com_retry", return_value=fake_resp) as get_mock:
+            res_sem = lojas.consultar_ludopedia_api(
+                mock.MagicMock(),
+                "Jogo Inexistente",
+                access_token="tok",
+                debug=False,
+                permitir_fallback_leilao=False,
+            )
+            self.assertIsNone(res_sem)
+            self.assertEqual(get_mock.call_count, 1)
+
+            # Com permitir_fallback_leilao=True, tenta o fallback tp_anuncio=L (2 chamadas)
+            res_com = lojas.consultar_ludopedia_api(
+                mock.MagicMock(),
+                "Jogo Inexistente",
+                access_token="tok",
+                debug=False,
+                permitir_fallback_leilao=True,
+            )
+            self.assertIsNone(res_com)
+            self.assertEqual(get_mock.call_count, 3)
+
     def test_buscar_ofertas_multi_loja_api_paralelo(self):
         jogos = [
             {"nome": "Everdell", "url": None},

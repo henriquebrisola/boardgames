@@ -86,6 +86,7 @@ CAMINHO_DEBUG_HTML: Path = BASE_DIR / "saida" / "debug_sem_grid.html"
 
 # Paralelismo controlado e intervalo aleatório entre requisições por worker
 MAX_WORKERS: int = 5
+MAX_JOGOS_POR_EXECUCAO: int = 220
 DELAY_MIN_SEGUNDOS: float = 0.25
 DELAY_MAX_SEGUNDOS: float = 0.6
 

@@ -399,20 +399,26 @@ def _encontrar_id_jogo_exato(payload: dict, nome_jogo: str) -> Optional[int]:
     return None
 
 
-# Controle global de taxa e cooldown para a API da Ludopedia (evita tempestade de 429)
-LUDOPEDIA_MIN_INTERVAL_SEGUNDOS: float = 1.1
+# Controle global adaptativo (AIMD) de taxa e cooldown para a API da Ludopedia
+LUDOPEDIA_MIN_INTERVAL_SEGUNDOS: float = 0.60
+LUDOPEDIA_MAX_INTERVAL_SEGUNDOS: float = 1.50
 LUDOPEDIA_COOLDOWN_PADRAO_SEGUNDOS: float = 45.0
 _ludopedia_lock = threading.Lock()
 _ludopedia_proximo_slot: float = 0.0
 _ludopedia_bloqueado_ate: float = 0.0
+_ludopedia_intervalo_atual: float = LUDOPEDIA_MIN_INTERVAL_SEGUNDOS
+_ludopedia_sucessos_consecutivos: int = 0
 
 
 def resetar_cooldown_ludopedia() -> None:
     """Limpa o estado de rate limit/cooldown da Ludopedia (útil em testes)."""
     global _ludopedia_proximo_slot, _ludopedia_bloqueado_ate
+    global _ludopedia_intervalo_atual, _ludopedia_sucessos_consecutivos
     with _ludopedia_lock:
         _ludopedia_proximo_slot = 0.0
         _ludopedia_bloqueado_ate = 0.0
+        _ludopedia_intervalo_atual = LUDOPEDIA_MIN_INTERVAL_SEGUNDOS
+        _ludopedia_sucessos_consecutivos = 0
 
 
 def _ludopedia_em_cooldown() -> bool:
@@ -420,8 +426,22 @@ def _ludopedia_em_cooldown() -> bool:
         return time.monotonic() < _ludopedia_bloqueado_ate
 
 
+def _registrar_sucesso_ludopedia() -> None:
+    """Reduz gradualmente o intervalo AIMD após 25 sucessos consecutivos sem 429."""
+    global _ludopedia_intervalo_atual, _ludopedia_sucessos_consecutivos
+    with _ludopedia_lock:
+        _ludopedia_sucessos_consecutivos += 1
+        if _ludopedia_sucessos_consecutivos >= 25:
+            _ludopedia_sucessos_consecutivos = 0
+            if _ludopedia_intervalo_atual > LUDOPEDIA_MIN_INTERVAL_SEGUNDOS:
+                _ludopedia_intervalo_atual = max(
+                    LUDOPEDIA_MIN_INTERVAL_SEGUNDOS,
+                    round(_ludopedia_intervalo_atual - 0.05, 3),
+                )
+
+
 def _registrar_cooldown_ludopedia(resp: Optional[requests.Response] = None) -> float:
-    global _ludopedia_bloqueado_ate
+    global _ludopedia_bloqueado_ate, _ludopedia_intervalo_atual, _ludopedia_sucessos_consecutivos
     espera = LUDOPEDIA_COOLDOWN_PADRAO_SEGUNDOS
     if resp is not None and getattr(resp, "headers", None):
         ra = str(resp.headers.get("Retry-After") or "").strip()
@@ -429,12 +449,18 @@ def _registrar_cooldown_ludopedia(resp: Optional[requests.Response] = None) -> f
             espera = float(max(5, min(int(ra), 60)))
     with _ludopedia_lock:
         agora = time.monotonic()
+        _ludopedia_sucessos_consecutivos = 0
         if agora < _ludopedia_bloqueado_ate:
             return max(0.0, _ludopedia_bloqueado_ate - agora)
+        _ludopedia_intervalo_atual = min(
+            LUDOPEDIA_MAX_INTERVAL_SEGUNDOS,
+            round(max(_ludopedia_intervalo_atual, LUDOPEDIA_MIN_INTERVAL_SEGUNDOS) * 1.5, 3),
+        )
         _ludopedia_bloqueado_ate = agora + espera
         print(
             f"[RATE LIMIT] Ludopedia retornou HTTP 429; pausando consultas à API por "
-            f"{espera:.0f}s e usando lojas de fallback."
+            f"{espera:.0f}s (novo intervalo AIMD: {_ludopedia_intervalo_atual:.2f}s) "
+            "e usando lojas de fallback."
         )
     return espera
 
@@ -443,8 +469,9 @@ def _aguardar_slot_ludopedia() -> None:
     global _ludopedia_proximo_slot
     with _ludopedia_lock:
         agora = time.monotonic()
+        intervalo = max(LUDOPEDIA_MIN_INTERVAL_SEGUNDOS, _ludopedia_intervalo_atual)
         alvo = max(agora, _ludopedia_proximo_slot)
-        _ludopedia_proximo_slot = alvo + LUDOPEDIA_MIN_INTERVAL_SEGUNDOS
+        _ludopedia_proximo_slot = alvo + intervalo
     espera = alvo - agora
     if espera > 0:
         time.sleep(espera)
@@ -463,6 +490,7 @@ def _get_ludopedia_com_retry(
             _registrar_cooldown_ludopedia(resp)
             resp.raise_for_status()
         resp.raise_for_status()
+        _registrar_sucesso_ludopedia()
         return resp
     raise RuntimeError("Falha inesperada ao consultar API da Ludopedia")
 
@@ -473,6 +501,7 @@ def consultar_ludopedia_api(
     access_token: Optional[str] = None,
     validar_pagina: bool = True,
     debug: bool = True,
+    permitir_fallback_leilao: bool = True,
 ) -> Optional[Oferta]:
     """Consulta a menor oferta válida de jogo base via API oficial da Ludopedia."""
     token = (access_token or LUDOPEDIA_ACCESS_TOKEN or "").strip()
@@ -497,22 +526,22 @@ def consultar_ludopedia_api(
     url_fallback = f"https://ludopedia.com.br/loja/bg?q={nome_busca}&o={ORDENACAO_LOJA}"
     ofertas = parse_ofertas_api(payload, nome_busca, url_fallback, debug=debug)
 
+    id_jogo_encontrado: Optional[int] = None
     if not ofertas:
-        id_jogo = _encontrar_id_jogo_exato(payload, nome_busca)
-        if id_jogo is not None:
+        id_jogo_encontrado = _encontrar_id_jogo_exato(payload, nome_busca)
+        if id_jogo_encontrado is not None:
             if debug:
-                print(f"[AGRUPADO API] {nome_jogo}: filtrando por id_jogo={id_jogo}")
-            params["id_jogo"] = id_jogo
+                print(f"[AGRUPADO API] {nome_jogo}: filtrando por id_jogo={id_jogo_encontrado}")
+            params["id_jogo"] = id_jogo_encontrado
             resp2 = _get_ludopedia_com_retry(session, params, headers)
             ofertas = parse_ofertas_api(resp2.json(), nome_busca, url_fallback, debug=debug)
 
-    # Fallback: se não houver venda direta válida, consulta leilões ativos na Ludopedia
-    if not ofertas and APENAS_VENDA_DIRETA:
+    # Fallback seletivo de leilão: executa apenas para jogos prioritários ou quando id_jogo foi encontrado
+    if not ofertas and APENAS_VENDA_DIRETA and (permitir_fallback_leilao or id_jogo_encontrado is not None):
         params_leilao = dict(params)
         params_leilao["tp_anuncio"] = "L"
-        id_jogo_l = params_leilao.get("id_jogo") or _encontrar_id_jogo_exato(payload, nome_busca)
-        if id_jogo_l is not None:
-            params_leilao["id_jogo"] = id_jogo_l
+        if id_jogo_encontrado is not None:
+            params_leilao["id_jogo"] = id_jogo_encontrado
         if debug:
             print(f"[FALLBACK LEILÃO API] {nome_jogo}: buscando lances de leilão na Ludopedia.")
         resp_l = _get_ludopedia_com_retry(session, params_leilao, headers)
@@ -1431,6 +1460,7 @@ def consultar_todas_lojas_jogo(
     slug_map_mr: Optional[dict[str, str]] = None,
     validar_pagina_ludopedia: bool = True,
     consultar_varejo: bool = True,
+    permitir_fallback_leilao: bool = True,
 ) -> ResultadoMultiLoja:
     """
     Consulta Ludopedia (API), RadarTabuleiro (ML + lojas), Mesa do Rudi (ML + Amazon + lojas),
@@ -1451,6 +1481,7 @@ def consultar_todas_lojas_jogo(
                     nome_jogo,
                     validar_pagina=validar_pagina_ludopedia,
                     debug=True,
+                    permitir_fallback_leilao=permitir_fallback_leilao,
                 )
             except Exception as exc:
                 res.ludopedia_indisponivel = True

@@ -239,12 +239,15 @@ def filtrar_jogos_para_atualizar(
     caminho_csv: Path,
     horas_minimas: float = 24.0,
     prioridades: Optional[dict[str, int]] = None,
+    max_jogos: Optional[int] = None,
 ) -> tuple[list[ItemJogo], set[str], list[dict]]:
     """
     Retorna:
       - lista de jogos que precisam ser consultados (ordenada por prioridade e antiguidade)
       - conjunto de chaves normalizadas de jogos dentro da janela de cache
       - registros existentes no CSV para reaproveitamento e histórico de preços
+    Quando max_jogos é definido (execução incremental), preserva 100% dos jogos
+    prioritários (ranks 0..2: trocas, leilões e caixas) e limita o catálogo restante.
     """
     registros_existentes = carregar_registros_csv(caminho_csv)
     if horas_minimas <= 0:
@@ -271,6 +274,8 @@ def filtrar_jogos_para_atualizar(
     cache_negativo = _carregar_cache_negativo(caminho_csv)
     pendentes: list[ItemJogo] = []
     chaves_recentes: set[str] = set()
+    pulados_com_preco = 0
+    pulados_sem_oferta = 0
 
     for item in jogos:
         nome = item["nome"]
@@ -278,22 +283,52 @@ def filtrar_jogos_para_atualizar(
         dt_ultima = ultima_atualizacao_por_jogo.get(chave)
         if dt_ultima is not None and dt_ultima >= limite_utc:
             chaves_recentes.add(chave)
-            print(
-                f"[CACHE {horas_minimas:g}H] {nome}: atualizado em "
-                f"{dt_ultima.astimezone().strftime('%Y-%m-%d %H:%M:%S')} (pulando)"
-            )
+            pulados_com_preco += 1
             continue
 
         dt_sem_oferta = _parse_data_atualizacao(cache_negativo.get(chave))
         if dt_sem_oferta is not None and dt_sem_oferta >= limite_utc:
             chaves_recentes.add(chave)
+            pulados_sem_oferta += 1
             continue
 
         pendentes.append(item)
 
+    if pulados_com_preco or pulados_sem_oferta:
+        print(
+            f"[CACHE {horas_minimas:g}H] {pulados_com_preco + pulados_sem_oferta} jogo(s) recentes pulados "
+            f"({pulados_com_preco} com preço + {pulados_sem_oferta} sem oferta)."
+        )
+
     pendentes = ordenar_jogos_por_prioridade(
         pendentes, registros_existentes, prioridades=prioridades
     )
+
+    if max_jogos is not None and max_jogos > 0 and len(pendentes) > max_jogos:
+        pri_canon: dict[str, int] = {}
+        if prioridades:
+            for nome_p, rank_p in prioridades.items():
+                ck = chave_canonica_jogo(nome_p)
+                if ck and (ck not in pri_canon or rank_p < pri_canon[ck]):
+                    pri_canon[ck] = rank_p
+
+        essenciais: list[ItemJogo] = []
+        restantes: list[ItemJogo] = []
+        for item in pendentes:
+            rank = pri_canon.get(chave_canonica_jogo(item["nome"]), 99)
+            if rank <= 2:
+                essenciais.append(item)
+            else:
+                restantes.append(item)
+
+        vagas_restantes = max(0, max_jogos - len(essenciais))
+        selecionados = essenciais + restantes[:vagas_restantes]
+        print(
+            f"[LOTE] Orçamento incremental: {len(selecionados)}/{len(pendentes)} pendente(s) "
+            f"({len(essenciais)} prioritários + {min(len(restantes), vagas_restantes)} catálogo)."
+        )
+        pendentes = selecionados
+
     return pendentes, chaves_recentes, registros_existentes
 
 
@@ -390,6 +425,7 @@ def buscar_ofertas_multi_loja_api(
     caminho_checkpoint_csv: Optional[Path] = None,
     registros_anteriores: Optional[list[dict]] = None,
     checkpoint_a_cada: int = 100,
+    chaves_fallback_leilao: Optional[set[str]] = None,
 ) -> tuple[dict[str, list[Oferta]], set[str]]:
     """
     Coleta ofertas via API oficial da Ludopedia + RadarTabuleiro (Mercado Livre / lojas)
@@ -442,6 +478,11 @@ def buscar_ofertas_multi_loja_api(
     def _processar_jogo(nome: str) -> tuple[str, Optional[list[Oferta]], bool, Optional[Exception]]:
         agora = datetime.now().astimezone().isoformat(timespec="seconds")
         sess = _obter_session()
+        permitir_leilao = (
+            True
+            if chaves_fallback_leilao is None
+            else (chave_canonica_jogo(nome) in chaves_fallback_leilao)
+        )
         try:
             res = consultar_todas_lojas_jogo(
                 sess,
@@ -450,6 +491,7 @@ def buscar_ofertas_multi_loja_api(
                 slug_map_mr=slug_map_mr,
                 validar_pagina_ludopedia=validar_anuncio,
                 consultar_varejo=consultar_varejo,
+                permitir_fallback_leilao=permitir_leilao,
             )
             oferta = resultado_multi_loja_para_oferta(res, timestamp_iso=agora)
             return (

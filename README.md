@@ -11,13 +11,13 @@ Ferramenta em Python para monitorar preços de jogos de tabuleiro base em **múl
    - **Filtra `Tenho` e `Favoritos`** dos alertas por padrão e **destaca a `Lista de Desejos`** sempre que surge leilão, troca ou preço bom.
 
 2. **Monitoramento Multi-Loja (`monitor_lojas/`):**
-   - **Ludopedia (API oficial `/api/v1/anuncios`):** prioriza venda direta de jogos base com validação de página, aliases de nomes conhecidos e **fallback automático para leilões** (`vl_proximo_lance`) quando não há venda direta disponível. Inclui controle global de taxa (`1,1s`) e cooldown imediato (`45s`) em caso de HTTP 429.
+   - **Ludopedia (API oficial `/api/v1/anuncios`):** prioriza venda direta de jogos base com validação de página, aliases de nomes conhecidos e **fallback seletivo para leilões** (`vl_proximo_lance`, acionado para jogos prioritários ou quando `id_jogo` é identificado). Inclui controle adaptativo **AIMD** (`0,60s` inicial, sobe `×1,5` até `1,50s` em 429 e reduz gradualmente após 25 sucessos) com cooldown imediato (`45s`).
    - **RadarTabuleiro, Mesa do Rudi e Fácil Shopping:** Mercado Livre, Amazon e dezenas de lojas especializadas brasileiras (incluindo mediana de 90 dias e menor histórico).
    - **API do Mercado Livre (`meli_auth.py`):** renovação automática de token OAuth (`refresh_token` → `client_credentials`).
    - **Buscapé e Quadrado ao Cubo (fallback):** acionados apenas quando as fontes principais não retornam oferta, economizando milhares de requisições HTTP sem perder cobertura de jogos exclusivos.
    - **SerpApi (Google Shopping BR — fallback):** acionada apenas quando nenhuma loja acima retorna preço, com filtros rígidos contra lojas digitais/chaves, locadoras, peças de reposição, moeda diferente de Real (`BRL`/`R$`), envio internacional e casamento por palavra inteira.
    - **Preço Manual (`precos_manuais.py`):** fallback de **último recurso** versionado no Git para jogos sem preço em nenhuma fonte online.
-   - **Fila priorizada, cache positivo e cache negativo (24h):** prioriza `trocas → leilões → caixas → desejos → nerdopedia → restantes` com escrita atômica e checkpoints em `monitor_lojas/saida/precos_lojas.csv`. Jogos consultados sem oferta entram no **cache negativo** (`sem_oferta_cache.json`, TTL 24h) para evitar reconsultas desnecessárias nas execuções incrementais.
+   - **Fila priorizada, orçamento escalonado e cache positivo/negativo (24h):** prioriza `trocas → leilões → caixas → desejos → nerdopedia → restantes` com escrita atômica e checkpoints em `monitor_lojas/saida/precos_lojas.csv`. No modo incremental (sem `--force`), limita cada execução a `MAX_JOGOS_POR_EXECUCAO = 220` (sempre mantendo 100% dos prioritários), evitando picos de 24h, e registra jogos sem oferta no **cache negativo** (`sem_oferta_cache.json`, TTL 24h).
 
 3. **Nerdolada (`monitor_trocas/`, `monitor_leiloes/`, `monitor_nerdopedia/` e `monitor_caixas/`):**
    - **Trocas e Leilões:** coleta anúncios ativos de `/mercado-de-trocas` e `/leiloes` (com data/hora de expiração e lances).

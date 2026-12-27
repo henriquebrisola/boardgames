@@ -27,6 +27,7 @@ from monitor_lojas.config import (
     CACHE_COLECAO_HORAS,
     CACHE_NERDOPEDIA_HORAS,
     LUDOPEDIA_ACCESS_TOKEN,
+    MAX_JOGOS_POR_EXECUCAO,
     MAX_WORKERS,
 )
 from monitor_lojas.main import executar_monitoramento
@@ -217,6 +218,7 @@ def executar_tudo(
             consultar_varejo=not apenas_ludopedia,
             max_workers=max_workers,
             prioridades=prioridades,
+            max_jogos=None if forcar_precos else MAX_JOGOS_POR_EXECUCAO,
         )
         tempos_etapas["monitor_lojas"] = round(time.perf_counter() - t0, 3)
     else:

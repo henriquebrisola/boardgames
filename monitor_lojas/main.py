@@ -66,6 +66,7 @@ def executar_monitoramento(
     consultar_varejo: bool = True,
     max_workers: int = MAX_WORKERS,
     prioridades: Optional[dict[str, int]] = None,
+    max_jogos: Optional[int] = None,
 ) -> list[Oferta]:
     importlib.invalidate_caches()
     importlib.reload(jogos_mod)
@@ -84,7 +85,9 @@ def executar_monitoramento(
         caminho_csv=CAMINHO_CSV,
         horas_minimas=horas_minimas,
         prioridades=prioridades,
+        max_jogos=max_jogos,
     )
+    chaves_fallback_leilao: Optional[set[str]] = None
     if prioridades and jogos_pendentes:
         from collections import Counter
 
@@ -97,6 +100,7 @@ def executar_monitoramento(
             ck = chave_canonica_jogo(k)
             if ck and (ck not in pri_norm or v < pri_norm[ck]):
                 pri_norm[ck] = v
+        chaves_fallback_leilao = {ck for ck, r in pri_norm.items() if r <= 2}
         nomes_rank = {0: "trocas", 1: "leilões", 2: "caixas", 3: "desejos", 4: "nerdopedia"}
         cont = Counter(pri_norm.get(chave_canonica_jogo(j["nome"]), 5) for j in jogos_pendentes)
         resumo_pri = ", ".join(
@@ -115,6 +119,7 @@ def executar_monitoramento(
             caminho_checkpoint_csv=CAMINHO_CSV,
             registros_anteriores=registros_anteriores,
             checkpoint_a_cada=100,
+            chaves_fallback_leilao=chaves_fallback_leilao,
         )
         for item in jogos_pendentes:
             nome = item["nome"]
