@@ -1,0 +1,27 @@
+[
+  {
+    "executado_em": "2026-12-27T17:54:55+00:00",
+    "modo": "so_comparar",
+    "tempos_etapas": {
+      "comparador": 0.047,
+      "caixas_avaliacao": 0.667,
+      "analise_ia": 4.916,
+      "painel_html": 0.006,
+      "total": 5.637
+    },
+    "etapas_puladas": [
+      "coletas_online (--so-comparar)"
+    ],
+    "diagnosticos": [
+      {
+        "etapa": "analise_ia",
+        "segundos": 4.916,
+        "participacao_pct": 87.2,
+        "delta_segundos": null,
+        "delta_pct": null,
+        "possiveis_causas": "Latência de resposta da API do Google Gemini (pensamento + geração) ou fallback entre modelos.",
+        "recomendacao": "Usar modelo flash-lite (GEMINI_MODEL=gemini-3.1-flash-lite-preview) se precisar reduzir latência."
+      }
+    ]
+  }
+]

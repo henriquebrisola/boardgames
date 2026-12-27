@@ -180,9 +180,15 @@ def _render_grafico_caixa(c: dict) -> str:
             cls = "bar-amber"
         loja = str(j.get("loja") or "").strip()
         loja_tip = f" title='{_esc(loja)}'" if loja else ""
+        url_j = str(j.get("url") or "").strip()
+        nome_j_html = (
+            f"<a href='{_esc(url_j)}' target='_blank' rel='noopener'>{_esc(j.get('jogo'))}</a>"
+            if url_j
+            else _esc(j.get("jogo"))
+        )
         linhas.append(
             f"<div class='chart-row' data-search='{_esc(str(j.get('jogo') or '').lower())}'>"
-            f"<div class='chart-label'{loja_tip}>{_esc(j.get('jogo'))}</div>"
+            f"<div class='chart-label'{loja_tip}>{nome_j_html}</div>"
             f"<div class='chart-track'><div class='chart-fill {cls}' style='width:{pct}%'></div></div>"
             f"<div class='chart-val {cls}-txt'>{_esc(_fmt_brl(p))}</div>"
             "</div>"
@@ -804,6 +810,8 @@ def montar_painel_html(
       align-items: center; gap: 10px; margin: 4px 0; font-size: 12px;
     }}
     .chart-label {{ white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #cbd5e1; }}
+    .chart-label a {{ color: #cbd5e1; }}
+    .chart-label a:hover {{ color: #93c5fd; }}
     .chart-track {{ background: var(--surface-2); height: 10px; border-radius: 5px; overflow: hidden; }}
     .chart-fill {{ height: 100%; border-radius: 5px; }}
     .bar-green {{ background: #22c55e; }}

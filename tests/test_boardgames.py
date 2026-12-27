@@ -479,6 +479,19 @@ class TestColecaoECache(unittest.TestCase):
             self.assertEqual(linhas[0]["preco_anterior_brl"], "450.00")
             self.assertFalse(csv_path.with_suffix(".csv.tmp").exists())
 
+            # Cache negativo: jogo consultado sem oferta entra no cache e é pulado na janela 24h
+            coletor.salvar_csv([], csv_path, registros_anteriores=linhas, jogos_consultados_nomes=["Jogo Sem Estoque"])
+            pendentes, recentes, _ = coletor.filtrar_jogos_para_atualizar(
+                [{"nome": "Jogo Sem Estoque", "url": None}], csv_path, horas_minimas=24.0
+            )
+            self.assertEqual(pendentes, [])
+            self.assertIn("jogo sem estoque", recentes)
+            # Com horas_minimas=0 (--force), volta a ser consultado
+            pendentes_force, _, _ = coletor.filtrar_jogos_para_atualizar(
+                [{"nome": "Jogo Sem Estoque", "url": None}], csv_path, horas_minimas=0.0
+            )
+            self.assertEqual(len(pendentes_force), 1)
+
     def test_buscar_ofertas_multi_loja_api_paralelo(self):
         jogos = [
             {"nome": "Everdell", "url": None},
@@ -1356,6 +1369,91 @@ class TestCaixasPremiadas(unittest.TestCase):
             corpo_html.index("Prioritários sem preço"),
             corpo_html.index("Análise por IA"),
         )
+
+    def test_grafico_caixa_inclui_links_nos_jogos(self):
+        resumo = {
+            "caixas_premiadas": [
+                {
+                    "caixa": "Caixa Linkada",
+                    "preco_caixa_brl": 150.0,
+                    "media_brl": 250.0,
+                    "menor_jogo": "MLEM",
+                    "menor_preco_brl": 136.0,
+                    "maior_jogo": "Rebirth",
+                    "maior_preco_brl": 550.0,
+                    "vale_a_pena": True,
+                    "jogos_detalhe": [
+                        {"jogo": "MLEM", "preco_brl": 136.0, "loja": "Ludopedia", "url": "https://ludopedia.com.br/produto/1/mlem"},
+                        {"jogo": "Rebirth", "preco_brl": 550.0, "loja": "Ludopedia", "url": "https://ludopedia.com.br/produto/2/rebirth"},
+                    ],
+                }
+            ]
+        }
+        corpo_html = painel_html.montar_painel_html(resumo)
+        self.assertIn("href='https://ludopedia.com.br/produto/1/mlem'", corpo_html)
+        self.assertIn("href='https://ludopedia.com.br/produto/2/rebirth'", corpo_html)
+
+    def test_alerta_outliers_deteccao_e_deduplicacao(self):
+        import alerta_outliers
+
+        resumo = {
+            "mediana_brl_nl": 0.30,
+            "caixas_premiadas": [
+                {
+                    "caixa": "Caixa Super",
+                    "preco_caixa_brl": 200.0,
+                    "media_brl": 310.0,
+                    "chance_acima_preco_pct": 80.0,
+                    "vale_a_pena": True,
+                    "url_caixa": "https://nerdolada/super",
+                }
+            ],
+            "alertas_nerdoletas": [
+                {
+                    "origem": "leilao",
+                    "jogo": "Linez",
+                    "valor_nerdoletas": 100,
+                    "menor_preco_brl": "80.00",
+                    "horas_restantes": "2.0",
+                    "brl_por_nerdoleta": "0.80",
+                    "motivo_alerta": "R$ 0.80/NL (+166% vs mediana)",
+                    "url_nerdolada": "https://nerdolada/leilao/linez",
+                },
+                {
+                    "origem": "troca",
+                    "jogo": "Normal",
+                    "valor_nerdoletas": 200,
+                    "menor_preco_brl": "84.00",
+                    "horas_restantes": "",
+                    "brl_por_nerdoleta": "0.42",
+                    "motivo_alerta": "R$ 0.42/NL (+40% vs mediana)",
+                    "url_nerdolada": "https://nerdolada/troca/normal",
+                },
+            ],
+            "alertas_reais": [
+                {"jogo": "Baratissimo", "preco": 50.0, "loja": "Ludopedia", "motivos": ["-55% vs mediana 90d (R$ 111.00)"], "url": "https://ex/1"},
+                {"jogo": "DescontoComum", "preco": 80.0, "loja": "Ludopedia", "motivos": ["-25% vs mediana 90d (R$ 106.00)"], "url": "https://ex/2"},
+            ],
+        }
+        outliers = alerta_outliers.detectar_outliers(resumo)
+        titulos = [o["titulo"] for o in outliers]
+        self.assertIn("Caixa Super", titulos)
+        self.assertIn("Linez", titulos)
+        self.assertIn("Baratissimo", titulos)
+        self.assertNotIn("Normal", titulos)
+        self.assertNotIn("DescontoComum", titulos)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp) / "outliers.json"
+            with mock.patch.object(alerta_outliers, "_enviar_smtp", return_value=True) as smtp_mock:
+                r1 = alerta_outliers.notificar_outliers(resumo, caminho_cache=cache)
+                # Segunda chamada imediata -> deduplicado, não reenvia
+                r2 = alerta_outliers.notificar_outliers(resumo, caminho_cache=cache)
+            self.assertTrue(r1["enviado"])
+            self.assertEqual(r1["novos"], 3)
+            self.assertFalse(r2["enviado"])
+            self.assertEqual(r2["novos"], 0)
+            self.assertEqual(smtp_mock.call_count, 1)
 
 
 class TestNerdopediaLeiloes(unittest.TestCase):

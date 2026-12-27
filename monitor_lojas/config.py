@@ -49,6 +49,21 @@ GEMINI_MODEL: str = (
 
 # URL opcional do Cloudflare Worker para permitir refresh anônimo no GitHub Pages
 REFRESH_WEBHOOK_URL: str = os.environ.get("REFRESH_WEBHOOK_URL", "").strip().rstrip("/")
+PAINEL_PUBLIC_URL: str = (
+    os.environ.get("PAINEL_PUBLIC_URL", "https://henriquebrisola.github.io/boardgames/").strip()
+)
+
+# Janelas de cache para execução incremental rápida (em horas)
+CACHE_COLECAO_HORAS: float = 6.0
+CACHE_NERDOPEDIA_HORAS: float = 24.0
+
+# Limiares para notificação por e-mail exclusiva de OUTLIERS
+OUTLIER_REAIS_DESCONTO_PCT: float = 45.0
+OUTLIER_NERDOLETA_VANTAGEM_PCT: float = 75.0
+OUTLIER_CAIXA_MEDIA_MULT: float = 1.40
+OUTLIER_CAIXA_CHANCE_PCT: float = 75.0
+OUTLIER_COOLDOWN_HORAS: float = 24.0
+CAMINHO_OUTLIERS_CACHE: Path = BASE_DIR / "saida" / "outliers_notificados.json"
 
 # Fallback para Playwright caso não haja ACCESS_TOKEN da API da Ludopedia
 USAR_PLAYWRIGHT: bool = True

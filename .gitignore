@@ -10,4 +10,6 @@ monitor_lojas/saida/debug_sem_grid.html
 monitor_lojas/saida/radartabuleiro_sitemap.json
 monitor_lojas/saida/mesadorudi_sitemap.json
 monitor_lojas/saida/meli_token.json
+monitor_lojas/saida/outliers_notificados.json
+monitor_lojas/saida/sem_oferta_cache.json
 site/

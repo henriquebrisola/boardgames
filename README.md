@@ -11,13 +11,13 @@ Ferramenta em Python para monitorar preços de jogos de tabuleiro base em **múl
    - **Filtra `Tenho` e `Favoritos`** dos alertas por padrão e **destaca a `Lista de Desejos`** sempre que surge leilão, troca ou preço bom.
 
 2. **Monitoramento Multi-Loja (`monitor_lojas/`):**
-   - **Ludopedia (API oficial `/api/v1/anuncios`):** prioriza venda direta de jogos base com validação de página, aliases de nomes conhecidos e **fallback automático para leilões** (`vl_proximo_lance`) quando não há venda direta disponível. Inclui controle global de taxa e cooldown em caso de HTTP 429.
-   - **RadarTabuleiro e Mesa do Rudi:** Mercado Livre, Amazon e dezenas de lojas especializadas brasileiras (incluindo mediana de 90 dias e menor histórico).
+   - **Ludopedia (API oficial `/api/v1/anuncios`):** prioriza venda direta de jogos base com validação de página, aliases de nomes conhecidos e **fallback automático para leilões** (`vl_proximo_lance`) quando não há venda direta disponível. Inclui controle global de taxa (`1,1s`) e cooldown imediato (`45s`) em caso de HTTP 429.
+   - **RadarTabuleiro, Mesa do Rudi e Fácil Shopping:** Mercado Livre, Amazon e dezenas de lojas especializadas brasileiras (incluindo mediana de 90 dias e menor histórico).
    - **API do Mercado Livre (`meli_auth.py`):** renovação automática de token OAuth (`refresh_token` → `client_credentials`).
-   - **Buscapé, Quadrado ao Cubo e Fácil Shopping:** busca direta com filtros anti-acessório, anti-expansão e anti-mídia (DVD, livros, HQs).
-   - **SerpApi (Google Shopping BR):** acionada apenas como **fallback** quando nenhuma loja acima retorna preço, com filtros rígidos contra lojas digitais/chaves, locadoras, peças de reposição, moeda diferente de Real (`BRL`/`R$`), envio internacional e casamento por palavra inteira.
+   - **Buscapé e Quadrado ao Cubo (fallback):** acionados apenas quando as fontes principais não retornam oferta, economizando milhares de requisições HTTP sem perder cobertura de jogos exclusivos.
+   - **SerpApi (Google Shopping BR — fallback):** acionada apenas quando nenhuma loja acima retorna preço, com filtros rígidos contra lojas digitais/chaves, locadoras, peças de reposição, moeda diferente de Real (`BRL`/`R$`), envio internacional e casamento por palavra inteira.
    - **Preço Manual (`precos_manuais.py`):** fallback de **último recurso** versionado no Git para jogos sem preço em nenhuma fonte online.
-   - **Fila priorizada e paralelismo controlado:** prioriza jogos de `trocas → leilões → caixas → desejos → nerdopedia → restantes` (sem preço ou mais antigos primeiro), com escrita atômica e checkpoints em `monitor_lojas/saida/precos_lojas.csv`.
+   - **Fila priorizada, cache positivo e cache negativo (24h):** prioriza `trocas → leilões → caixas → desejos → nerdopedia → restantes` com escrita atômica e checkpoints em `monitor_lojas/saida/precos_lojas.csv`. Jogos consultados sem oferta entram no **cache negativo** (`sem_oferta_cache.json`, TTL 24h) para evitar reconsultas desnecessárias nas execuções incrementais.
 
 3. **Nerdolada (`monitor_trocas/`, `monitor_leiloes/`, `monitor_nerdopedia/` e `monitor_caixas/`):**
    - **Trocas e Leilões:** coleta anúncios ativos de `/mercado-de-trocas` e `/leiloes` (com data/hora de expiração e lances).
@@ -28,16 +28,15 @@ Ferramenta em Python para monitorar preços de jogos de tabuleiro base em **múl
    - **Em Reais (`REAIS`):** alerta quando há queda `>= 15%` frente à coleta anterior, `>= 20%` abaixo da mediana 90d ou `>= 20%` abaixo da 2ª loja — com teto de sanidade descartando descontos suspeitos (`> 70%` ou `< R$ 25` frente à referência `> R$ 120`).
    - **Em Nerdoletas (`NERDOLETAS`):** considera todas as trocas e apenas leilões que expiram em até **24h**, alertando quando `R$/NL` supera em `>= 35%` a mediana de referência.
 
-5. **Painel HTML Interativo no GitHub Pages (`painel_html.py` + `analise_ia.py`):**
-   - Gera `site/index.html` e publica automaticamente em **`https://henriquebrisola.github.io/boardgames/`** (sem envio de e-mail nem anexos CSV).
-   - **Todas as seções vêm fechadas por padrão** (`<details>/<summary>`) para você abrir apenas o que quiser analisar, com botões **Abrir todas / Fechar todas**, **KPIs clicáveis** e **filtro de busca em tempo real**:
-     1. **Caixas Premiadas Nerdolada** — com **gráfico de distribuição de preços** de cada jogo (verde `>= caixa`, âmbar `50%–99%`, vermelho `< 50%`)
-     2. **Muito barato em Nerdoletas** (`R$/NL · NL/R$`)
-     3. **Lista de Desejos**
-     4. **Muito barato em Reais** (Top 10 por padrão com botão *"Mostrar todos"*)
-     5. **Cobertura e Jogos sem Preço** (`Prioritários sem preço` e `Cobertura geral`)
-     6. **Análise por IA** (via **Google Gemini** `gemini-3-flash-preview` com fallback automático entre modelos, ou análise heurística local)
-   - **Botão "Atualizar dados" (Refresh):** permite atualização anônima com 1 clique via **Cloudflare Worker** (`REFRESH_WEBHOOK_URL`, com CORS e cooldown de 10 min) ou, caso não configurado, via Personal Access Token salvo no `localStorage` do navegador, acompanhando o progresso e recarregando a página automaticamente ao terminar.
+5. **Painel HTML Interativo no GitHub Pages (`painel_html.py` + `analise_ia.py`) e Alertas de Outliers (`alerta_outliers.py`):**
+   - Gera `site/index.html` e publica automaticamente a cada **4 horas** em **`https://henriquebrisola.github.io/boardgames/`** (horário ajustado ao fuso do navegador).
+   - **Todas as seções vêm fechadas por padrão** (`<details>/<summary>`) com **links clicáveis nos gráficos de distribuição de preços das caixas**, botões **Abrir todas / Fechar todas**, **KPIs clicáveis** e **filtro de busca em tempo real**.
+   - **E-mail exclusivo para outliers (`alerta_outliers.py`):** envia e-mail enxuto (com deduplicação de 24h) **apenas** quando surge uma oportunidade muito acima do normal:
+     - **Caixa Premiada** aprovada com média `>= 1,40x` o valor pago ou chance `>= 75%`;
+     - **Nerdoletas** (troca ou leilão `<= 24h`) com vantagem `>= 75%` acima da mediana `R$/NL`;
+     - **Venda em Reais** com desconto `>= 45%` (dentro do teto de sanidade `<= 70%`).
+   - **Execução condicional e Agente de Performance Antigravity (`.agents/skills/actions-perf-analyst/`):** pula etapas já frescas em cache (coleção `< 6h`, Nerdopedia `< 24h`, preços `< 24h`), registra `[PERF]` nos logs de cada etapa e permite acionar o agente `actions-perf-analyst` no Antigravity para inspecionar os tempos/logs reais do GitHub Actions e propor otimizações.
+   - **Botão "Atualizar dados" (Refresh):** permite atualização anônima com 1 clique via **Cloudflare Worker** (`REFRESH_WEBHOOK_URL`, com CORS e cooldown de 10 min) ou, caso não configurado, via Personal Access Token salvo no `localStorage` do navegador.
 
 ---
 
@@ -59,18 +58,20 @@ flowchart TD
     subgraph Pipeline["Pipeline Python (executar.py)"]
         Col["colecao/ludopedia_colecao.py (Tenho, Favoritos, Desejos)"]
         Scrapers["monitor_trocas + monitor_leiloes + monitor_nerdopedia"]
-        Coletor["monitor_lojas/coletor.py (Fila Priorizada + Paralelismo + Cache 24h)"]
+        Coletor["monitor_lojas/coletor.py (Fila Priorizada + Cache Positivo/Negativo 24h)"]
         Filtros["Filtros: Jogo Base, Aliases, Sem Digitais/Locadoras, Apenas BRL, Sem Exterior, Palavra Inteira"]
         Comparador["comparador.py (Ref. R$/NL, Alertas NL <=24h, Alertas R$ <=70%, Lista de Desejos)"]
         Caixas["monitor_caixas/nerdolada_caixas.py (Media > Caixa, Menor >=50%, Otimizador A La Carte)"]
         IA["analise_ia.py (Resumo Executivo IA ou Heuristico)"]
-        Painel["painel_html.py (site/index.html com Secoes Retrateis + Graficos)"]
+        Painel["painel_html.py (site/index.html com Secoes Retrateis + Graficos com Links)"]
+        Outliers["alerta_outliers.py (E-mail Deduplicado Apenas para Outliers)"]
     end
 
     subgraph Nuvem["Automacao e Publicacao"]
-        GHA["GitHub Actions (Cron 09h UTC-3, Push main, Dispatch)"]
+        GHA["GitHub Actions (Cron 4h Incremental, Push main, Dispatch)"]
         Pages["GitHub Pages (henriquebrisola.github.io/boardgames)"]
         Worker["Cloudflare Worker (boardgames-refresh: CORS + Cooldown 10m)"]
+        Email["SMTP (Alertas de Outliers)"]
         User["Usuario / Acesso Anonimo (Navegador)"]
     end
 
@@ -94,9 +95,12 @@ flowchart TD
     Comparador --> Painel
     Caixas --> Painel
     IA --> Painel
+    Comparador --> Outliers
+    Caixas --> Outliers
 
     GHA --> Pipeline
     Painel --> Pages
+    Outliers --> Email
     User --> Pages
     User -- "Botao Atualizar dados" --> Worker
     Worker -- "POST workflow_dispatch + GET status" --> GHA
@@ -106,25 +110,24 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    Start(["Inicio: executar.py"]) --> Step1["1. Atualiza Colecao Ludopedia (Tenho, Favoritos, Lista de Desejos)"]
-    Step1 --> Step2["2. Coleta Nerdolada (Trocas, Leiloes, Caixas Premiadas e Nerdopedia /jogos)"]
-    Step2 --> Step3["3. Sincroniza monitor_lojas/jogos.py (mantem historico, ignora Tenho/Favoritos)"]
-    Step3 --> Step4["4. Ordena Fila por Prioridade: Trocas -> Leiloes -> Caixas -> Desejos -> Nerdopedia -> Mais antigos"]
-    Step4 --> Step5["5. Coleta Multi-Loja Paralela (escrita atomica e checkpoints a cada 100 jogos)"]
+    Start(["Inicio: executar.py"]) --> Step1["1. Coletas Iniciais em Paralelo: Colecao (cache 6h), Trocas, Leiloes, Caixas e Nerdopedia (cache 24h)"]
+    Step1 --> Step3["2. Sincroniza monitor_lojas/jogos.py (mantem historico, ignora Tenho/Favoritos)"]
+    Step3 --> Step4["3. Filtra Caches 24h (precos_lojas.csv + sem_oferta_cache.json) e Ordena por Prioridade"]
+    Step4 --> Step5["4. Coleta Multi-Loja Paralela: Ludopedia (1.1s/45s) + RadarTabuleiro + Mesa do Rudi + Facil Shopping"]
 
     Step5 --> FallbackCheck{"Encontrou preco nas lojas principais?"}
     FallbackCheck -- "Sim" --> SaveCache["Salva em precos_lojas.csv"]
-    FallbackCheck -- "Nao" --> SerpTry["Fallback 1: SerpApi Google Shopping BR (apenas BRL, BR, palavra inteira)"]
-    SerpTry --> SerpFound{"Encontrou na SerpApi?"}
+    FallbackCheck -- "Nao" --> SerpTry["Fallbacks: Buscape -> Quadrado ao Cubo -> SerpApi BR -> precos_manuais.py"]
+    SerpTry --> SerpFound{"Encontrou oferta?"}
     SerpFound -- "Sim" --> SaveCache
-    SerpFound -- "Nao" --> ManualTry["Fallback 2: monitor_lojas/precos_manuais.py"]
-    ManualTry --> SaveCache
+    SerpFound -- "Nao" --> SaveNeg["Registra em sem_oferta_cache.json (24h)"]
 
-    SaveCache --> Step6["6. Comparador Unificado: filtra Tenho/Favoritos, calcula Ref. R$/NL via Leiloes Encerrados"]
-    Step6 --> Step7["7. Gera Alertas: Reais (<=70% desconto) + Nerdoletas (Trocas e Leiloes <=24h) + Desejos"]
-    Step7 --> Step8["8. Avalia Caixas Premiadas (Media > Preco, Menor >= 50%, % Chance > Pago, A La Carte)"]
-    Step8 --> Step9["9. Analise por IA (Gemini 3 Flash Preview -> fallback modelos -> analise local)"]
-    Step9 --> Step10["10. Gera site/index.html (6 secoes retrateis fechadas por padrao + graficos por caixa)"]
+    SaveCache --> Step6["5. Comparador Unificado: filtra Tenho/Favoritos, calcula Ref. R$/NL via Leiloes Encerrados"]
+    SaveNeg --> Step6
+    Step6 --> Step7["6. Avalia Caixas Premiadas (Media > Preco, Menor >= 50%, % Chance > Pago, A La Carte)"]
+    Step7 --> Step8["7. Analise por IA (Gemini 3 Flash Preview -> fallback modelos -> analise local)"]
+    Step8 --> Step9["8. Gera site/index.html (6 secoes retrateis fechadas + graficos com links)"]
+    Step9 --> Step10["9. alerta_outliers.py: envia e-mail apenas para outliers ineditos (cooldown 24h)"]
     Step10 --> Deploy(["Deploy automatico no GitHub Pages"])
 ```
 
@@ -170,10 +173,13 @@ sequenceDiagram
 
 ```text
 boardgames/
-├── executar.py                       # Comando único (executa tudo e gera site/index.html)
+├── executar.py                       # Comando único (execução condicional, perfilamento e painel)
 ├── comparador.py                     # Comparação unificada, filtro da coleção e alertas
 ├── painel_html.py                    # Gerador do painel HTML interativo (GitHub Pages)
+├── alerta_outliers.py                # Notificação por e-mail exclusiva para outliers (deduplicada)
 ├── analise_ia.py                     # Análise executiva por IA (Gemini + fallback automático)
+├── .agents/skills/actions-perf-analyst/
+│   └── SKILL.md                      # Skill/agente Antigravity de análise de performance do Actions
 ├── requirements.txt                  # Dependências Python (requests, beautifulsoup4)
 ├── .github/workflows/
 │   └── monitor_diario.yml            # Automação diária + deploy no GitHub Pages
@@ -260,6 +266,7 @@ py -B executar.py --so-caixas                  # Executa apenas a análise das C
 py -B executar.py --sem-caixas                 # Pula a análise das Caixas Premiadas
 py -B executar.py --sem-nerdopedia             # Pula a coleta de médias em /jogos
 py -B executar.py --sem-painel                 # Não gera site/index.html
+py -B executar.py --sem-outliers-email         # Não envia e-mail de outliers
 py -B executar.py --ordenar expiracao          # Ordena priorizando leilões próximos do vencimento
 py -B executar.py --incluir-colecao            # Mantém jogos de Tenho e Favoritos nos resultados
 py -B executar.py --apenas-ludopedia           # Consulta apenas a Ludopedia
@@ -268,13 +275,14 @@ py -B executar.py --workers 5                  # Define workers paralelos na col
 
 ### Automação diária e GitHub Pages
 
-O workflow [.github/workflows/monitor_diario.yml](.github/workflows/monitor_diario.yml) executa automaticamente todos os dias às **09:00 (UTC-3)**, em todo `push` na branch `main` e sob demanda (inclusive pelo botão **Atualizar dados** no próprio painel).
+O workflow [.github/workflows/monitor_diario.yml](.github/workflows/monitor_diario.yml) executa automaticamente **a cada 4 horas** (modo incremental), em todo `push` na branch `main` e sob demanda (inclusive pelo botão **Atualizar dados** no próprio painel).
 
 1. **Ativar o GitHub Pages (uma única vez):**
    No repositório do GitHub, acesse **Settings → Pages → Build and deployment → Source** e selecione **GitHub Actions**.
 2. **Secrets do repositório** (**Settings → Secrets and variables → Actions**):
    - Obrigatório: `LUDOPEDIA_ACCESS_TOKEN`
    - Opcionais: `LUDOPEDIA_APP_ID`, `LUDOPEDIA_APP_KEY`, `MELI_*`, `SERPAPI_KEY`, `GEMINI_API_KEY`
+   - Opcionais (e-mail de outliers): `SMTP_USER`, `SMTP_PASSWORD`, `EMAIL_DESTINO`, `SMTP_HOST`, `SMTP_PORT`
 3. **Ativar o botão "Atualizar dados" para qualquer acesso anônimo (Cloudflare Worker — gratuito):**
    - **Pelo painel web da Cloudflare (sem precisar de Node.js):** crie um Worker chamado `boardgames-refresh` em **Compute (Workers) → Workers & Pages**, cole o código de [worker/src/index.js](worker/src/index.js) e configure em **Settings → Variables and Secrets**:
      - Text: `GITHUB_REPO=henriquebrisola/boardgames`, `GITHUB_WORKFLOW=monitor_diario.yml`, `ALLOWED_ORIGIN=https://henriquebrisola.github.io`, `COOLDOWN_MINUTES=10`

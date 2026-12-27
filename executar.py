@@ -1,7 +1,16 @@
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
+from alerta_outliers import notificar_outliers
 from analise_ia import gerar_analise_ia
-from colecao.ludopedia_colecao import atualizar_colecao_ludopedia, carregar_colecao_csv
+from colecao.ludopedia_colecao import (
+    CAMINHO_COLECAO_CSV,
+    atualizar_colecao_ludopedia,
+    carregar_colecao_csv,
+)
 from comparador import (
     gerar_comparacao_unificada,
     imprimir_resumo_unificado,
@@ -14,11 +23,34 @@ from monitor_caixas.nerdolada_caixas import (
     imprimir_resumo_caixas,
 )
 from monitor_leiloes.nerdolada_leiloes import executar_coleta_leiloes
-from monitor_lojas.config import LUDOPEDIA_ACCESS_TOKEN, MAX_WORKERS
+from monitor_lojas.config import (
+    CACHE_COLECAO_HORAS,
+    CACHE_NERDOPEDIA_HORAS,
+    LUDOPEDIA_ACCESS_TOKEN,
+    MAX_WORKERS,
+)
 from monitor_lojas.main import executar_monitoramento
-from monitor_nerdopedia.nerdolada_jogos import coletar_medias_leilao_nerdolada
+from monitor_nerdopedia.nerdolada_jogos import (
+    CAMINHO_CATALOGO_CSV as CAMINHO_NERDOPEDIA_CSV,
+    carregar_medias_leilao_csv,
+    coletar_medias_leilao_nerdolada,
+)
 from monitor_trocas.nerdolada_trocas import executar_coleta_trocas
 from painel_html import CAMINHO_PAINEL_HTML, gerar_painel_html
+
+
+def _arquivo_esta_fresco(caminho: Path, max_horas: float) -> bool:
+    """Retorna True se o arquivo existe, não está vazio e foi modificado dentro da janela."""
+    if max_horas <= 0 or not caminho.exists():
+        return False
+    try:
+        st = caminho.stat()
+        if st.st_size <= 0:
+            return False
+        mod_dt = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc)
+        return (datetime.now(timezone.utc) - mod_dt) < timedelta(hours=max_horas)
+    except OSError:
+        return False
 
 
 def executar_tudo(
@@ -33,27 +65,121 @@ def executar_tudo(
     apenas_ludopedia: bool = False,
     ordenar_por: str = "oportunidade",
     sem_painel: bool = False,
+    sem_outliers_email: bool = False,
     max_workers: int = MAX_WORKERS,
 ) -> dict:
+    t_inicio_total = time.perf_counter()
+    tempos_etapas: dict[str, float] = {}
+    etapas_puladas: list[str] = []
+
     if so_caixas:
+        t0 = time.perf_counter()
         caixas = executar_analise_caixas(consultar_faltantes=True)
+        tempos_etapas["caixas_avaliacao"] = round(time.perf_counter() - t0, 3)
         imprimir_resumo_caixas(caixas)
+
+        t0 = time.perf_counter()
+        analise = gerar_analise_ia({"caixas_premiadas": caixas})
+        tempos_etapas["analise_ia"] = round(time.perf_counter() - t0, 3)
+
         resumo_cx = {
             "caixas_premiadas": caixas,
-            "analise_ia": gerar_analise_ia({"caixas_premiadas": caixas}),
+            "analise_ia": analise,
+            "tempos_etapas": tempos_etapas,
+            "etapas_puladas": etapas_puladas,
         }
         if not sem_painel:
+            t0 = time.perf_counter()
             gerar_painel_html(resumo_cx, caminho_saida=CAMINHO_PAINEL_HTML)
+            tempos_etapas["painel_html"] = round(time.perf_counter() - t0, 3)
+        if not sem_outliers_email:
+            t0 = time.perf_counter()
+            resumo_cx["outliers_resultado"] = notificar_outliers(resumo_cx)
+            tempos_etapas["alerta_outliers"] = round(time.perf_counter() - t0, 3)
+        tempos_etapas["total"] = round(time.perf_counter() - t_inicio_total, 3)
         return resumo_cx
 
     caixas_coletadas = None
     if not so_comparar:
-        nomes_desejos: list[str] = []
-        if LUDOPEDIA_ACCESS_TOKEN:
-            itens_col, chaves_tenho, chaves_favoritos = atualizar_colecao_ludopedia()
-        else:
-            print("[AVISO] LUDOPEDIA_ACCESS_TOKEN ausente; usando coleção em cache se existir.")
-            itens_col, chaves_tenho, chaves_favoritos = carregar_colecao_csv()
+        # 1..4) Coletas iniciais independentes executadas em paralelo (com cache condicional)
+        def _run_colecao():
+            t0 = time.perf_counter()
+            pulada = None
+            if not forcar_precos and _arquivo_esta_fresco(CAMINHO_COLECAO_CSV, CACHE_COLECAO_HORAS):
+                res_c = carregar_colecao_csv()
+                pulada = f"colecao (cache < {CACHE_COLECAO_HORAS:.0f}h)"
+                print(f"[CACHE] Coleção recente (< {CACHE_COLECAO_HORAS:.0f}h); pulando consulta à API.")
+            elif LUDOPEDIA_ACCESS_TOKEN:
+                res_c = atualizar_colecao_ludopedia()
+            else:
+                print("[AVISO] LUDOPEDIA_ACCESS_TOKEN ausente; usando coleção em cache se existir.")
+                res_c = carregar_colecao_csv()
+                pulada = "colecao (sem token)"
+            return res_c, round(time.perf_counter() - t0, 3), pulada
+
+        def _run_trocas():
+            t0 = time.perf_counter()
+            res_t = executar_coleta_trocas()
+            return res_t, round(time.perf_counter() - t0, 3)
+
+        def _run_leiloes():
+            t0 = time.perf_counter()
+            res_l = executar_coleta_leiloes(incluir_encerrados=incluir_encerrados)
+            return res_l, round(time.perf_counter() - t0, 3)
+
+        def _run_caixas_list():
+            if sem_caixas:
+                return None, [], 0.0
+            t0 = time.perf_counter()
+            try:
+                cx = coletar_caixas_premiadas()
+                nomes = [j for c in cx for j in c.jogos]
+                return cx, nomes, round(time.perf_counter() - t0, 3)
+            except Exception as exc:
+                print(f"[AVISO] Falha ao coletar caixas premiadas: {exc}")
+                return None, [], round(time.perf_counter() - t0, 3)
+
+        def _run_nerdopedia():
+            if sem_nerdopedia:
+                return [], 0.0, None
+            t0 = time.perf_counter()
+            if not forcar_precos and _arquivo_esta_fresco(CAMINHO_NERDOPEDIA_CSV, CACHE_NERDOPEDIA_HORAS):
+                medias = carregar_medias_leilao_csv()
+                nomes = [m["jogo"] for m in medias if m.get("jogo")]
+                pulada = f"nerdopedia (cache < {CACHE_NERDOPEDIA_HORAS:.0f}h)"
+                print(
+                    f"[CACHE] Nerdopedia recente (< {CACHE_NERDOPEDIA_HORAS:.0f}h, "
+                    f"{len(medias)} jogos); pulando scraping de /jogos."
+                )
+                return nomes, round(time.perf_counter() - t0, 3), pulada
+            try:
+                medias = coletar_medias_leilao_nerdolada()
+                nomes = [m["jogo"] for m in medias if m.get("jogo")]
+                return nomes, round(time.perf_counter() - t0, 3), None
+            except Exception as exc:
+                print(f"[AVISO] Falha ao coletar médias de leilão da Nerdopedia: {exc}")
+                return [], round(time.perf_counter() - t0, 3), None
+
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            f_col = pool.submit(_run_colecao)
+            f_tro = pool.submit(_run_trocas)
+            f_lei = pool.submit(_run_leiloes)
+            f_cxl = pool.submit(_run_caixas_list)
+            f_nrd = pool.submit(_run_nerdopedia)
+
+            (itens_col, chaves_tenho, chaves_favoritos), tempos_etapas["colecao"], p_col = f_col.result()
+            if p_col:
+                etapas_puladas.append(p_col)
+            trocas, tempos_etapas["trocas"] = f_tro.result()
+            leiloes, tempos_etapas["leiloes"] = f_lei.result()
+            caixas_coletadas, nomes_caixas, t_cxl = f_cxl.result()
+            if not sem_caixas:
+                tempos_etapas["caixas_listagem"] = t_cxl
+            nomes_nerdopedia, t_nrd, p_nrd = f_nrd.result()
+            if not sem_nerdopedia:
+                tempos_etapas["nerdopedia"] = t_nrd
+            if p_nrd:
+                etapas_puladas.append(p_nrd)
 
         chaves_colecao = chaves_tenho | chaves_favoritos
         nomes_desejos = [
@@ -62,25 +188,8 @@ def executar_tudo(
             if i.get("desejo", "").lower() == "sim"
         ]
 
-        trocas = executar_coleta_trocas()
-        leiloes = executar_coleta_leiloes(incluir_encerrados=incluir_encerrados)
-
-        nomes_caixas: list[str] = []
-        if not sem_caixas:
-            try:
-                caixas_coletadas = coletar_caixas_premiadas()
-                nomes_caixas = [j for c in caixas_coletadas for j in c.jogos]
-            except Exception as exc:
-                print(f"[AVISO] Falha ao coletar caixas premiadas: {exc}")
-
-        nomes_nerdopedia: list[str] = []
-        if not sem_nerdopedia:
-            try:
-                medias_leilao = coletar_medias_leilao_nerdolada()
-                nomes_nerdopedia = [m["jogo"] for m in medias_leilao if m.get("jogo")]
-            except Exception as exc:
-                print(f"[AVISO] Falha ao coletar médias de leilão da Nerdopedia: {exc}")
-
+        # 5) Sincronização de jogos e coleta multi-loja (incremental por padrão)
+        t0 = time.perf_counter()
         nomes_trocas = [a.jogo for a in trocas]
         nomes_leiloes = [l.jogo for l in leiloes]
         nomes_para_monitorar = (
@@ -92,6 +201,7 @@ def executar_tudo(
         print(
             f"[JOGOS] {len(jogos_lista)} jogo(s) monitorado(s) ({adicionados} novo(s))."
         )
+        tempos_etapas["sincronizar_jogos"] = round(time.perf_counter() - t0, 3)
 
         # Prioridade: 0=trocas, 1=leilões, 2=caixas, 3=desejos, 4=nerdopedia (demais: mais antigos primeiro)
         prioridades: dict[str, int] = {}
@@ -101,48 +211,79 @@ def executar_tudo(
             for nome in grupo:
                 prioridades.setdefault(nome, rank)
 
+        t0 = time.perf_counter()
         executar_monitoramento(
             horas_minimas=0.0 if forcar_precos else horas_cache,
             consultar_varejo=not apenas_ludopedia,
             max_workers=max_workers,
             prioridades=prioridades,
         )
+        tempos_etapas["monitor_lojas"] = round(time.perf_counter() - t0, 3)
+    else:
+        etapas_puladas.append("coletas_online (--so-comparar)")
 
+    # 6) Comparação unificada
+    t0 = time.perf_counter()
     resumo = gerar_comparacao_unificada(
         incluir_colecao=incluir_colecao,
         incluir_encerrados=incluir_encerrados,
         ordenar_por=ordenar_por,
     )
+    tempos_etapas["comparador"] = round(time.perf_counter() - t0, 3)
     imprimir_resumo_unificado(resumo)
 
-    if not sem_caixas and not so_comparar:
+    # 7) Avaliação de Caixas Premiadas (evita reconsultar jogos que já passaram por monitor_lojas)
+    if not sem_caixas:
+        t0 = time.perf_counter()
         try:
             if caixas_coletadas is not None:
                 caixas = avaliar_caixas_premiadas(
-                    caixas_coletadas, consultar_faltantes=True
+                    caixas_coletadas, consultar_faltantes=False
                 )
             else:
-                caixas = executar_analise_caixas(consultar_faltantes=True)
+                caixas = executar_analise_caixas(consultar_faltantes=False)
             resumo["caixas_premiadas"] = caixas
             imprimir_resumo_caixas(caixas)
         except Exception as exc:
             print(f"[AVISO] Falha ao analisar caixas premiadas: {exc}")
+        tempos_etapas["caixas_avaliacao"] = round(time.perf_counter() - t0, 3)
 
+    # 8) Análise por IA + Painel HTML
     if not sem_painel:
+        t0 = time.perf_counter()
         resumo["analise_ia"] = gerar_analise_ia(resumo)
-        gerar_painel_html(resumo, caminho_saida=CAMINHO_PAINEL_HTML)
+        tempos_etapas["analise_ia"] = round(time.perf_counter() - t0, 3)
 
+        t0 = time.perf_counter()
+        gerar_painel_html(resumo, caminho_saida=CAMINHO_PAINEL_HTML)
+        tempos_etapas["painel_html"] = round(time.perf_counter() - t0, 3)
+
+    # 9) Notificação por e-mail APENAS para outliers inéditos
+    if not sem_outliers_email:
+        t0 = time.perf_counter()
+        resumo["outliers_resultado"] = notificar_outliers(resumo)
+        tempos_etapas["alerta_outliers"] = round(time.perf_counter() - t0, 3)
+
+    tempos_etapas["total"] = round(time.perf_counter() - t_inicio_total, 3)
+    resumo["tempos_etapas"] = tempos_etapas
+    resumo["etapas_puladas"] = etapas_puladas
+
+    print(
+        "[PERF] Tempo total: "
+        f"{tempos_etapas['total']:.2f}s | "
+        + " · ".join(f"{k}={v:.2f}s" for k, v in tempos_etapas.items() if k != "total")
+    )
     return resumo
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Comando único: atualiza coleção, coleta lojas/Nerdolada, gera comparação unificada e alertas."
+        description="Comando único: atualiza coleção, coleta lojas/Nerdolada, gera painel HTML e notifica outliers."
     )
     parser.add_argument(
         "--so-comparar",
         action="store_true",
-        help="Não faz novas coletas online; apenas gera a comparação unificada com os CSVs atuais.",
+        help="Não faz novas coletas online; recalcula alertas e regenera site/index.html com os CSVs atuais.",
     )
     parser.add_argument(
         "--so-caixas",
@@ -162,7 +303,7 @@ def main() -> None:
     parser.add_argument(
         "--force",
         action="store_true",
-        help="Ignora o cache de 24h e recoleta os preços de todos os jogos.",
+        help="Ignora caches (coleção, Nerdopedia e 24h de preços) e recoleta tudo.",
     )
     parser.add_argument(
         "--horas",
@@ -197,6 +338,11 @@ def main() -> None:
         help="Não gera o painel HTML interativo em site/index.html.",
     )
     parser.add_argument(
+        "--sem-outliers-email",
+        action="store_true",
+        help="Não envia e-mail de notificação de outliers.",
+    )
+    parser.add_argument(
         "--workers",
         type=int,
         default=MAX_WORKERS,
@@ -216,6 +362,7 @@ def main() -> None:
         apenas_ludopedia=args.apenas_ludopedia,
         ordenar_por=args.ordenar,
         sem_painel=args.sem_painel,
+        sem_outliers_email=args.sem_outliers_email,
         max_workers=args.workers,
     )
 

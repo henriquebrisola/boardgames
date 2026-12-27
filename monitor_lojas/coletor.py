@@ -1,4 +1,5 @@
 import csv
+import json
 import os
 import random
 import threading
@@ -157,6 +158,29 @@ def _fmt_preco(valor: Optional[float]) -> str:
     return f"{valor:.2f}" if valor is not None and valor > 0 else ""
 
 
+def _caminho_cache_negativo(caminho_csv: Path) -> Path:
+    return caminho_csv.with_name("sem_oferta_cache.json")
+
+
+def _carregar_cache_negativo(caminho_csv: Path) -> dict[str, str]:
+    p = _caminho_cache_negativo(caminho_csv)
+    if not p.exists():
+        return {}
+    try:
+        dados = json.loads(p.read_text(encoding="utf-8"))
+        return dados if isinstance(dados, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _salvar_cache_negativo(caminho_csv: Path, dados: dict[str, str]) -> None:
+    p = _caminho_cache_negativo(caminho_csv)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(dados, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, p)
+
+
 def carregar_registros_csv(caminho_csv: Path) -> list[dict]:
     """Carrega registros existentes do CSV se ele existir."""
     if not caminho_csv.exists():
@@ -244,6 +268,7 @@ def filtrar_jogos_para_atualizar(
         if atual is None or dt_utc > atual:
             ultima_atualizacao_por_jogo[chave] = dt_utc
 
+    cache_negativo = _carregar_cache_negativo(caminho_csv)
     pendentes: list[ItemJogo] = []
     chaves_recentes: set[str] = set()
 
@@ -257,8 +282,14 @@ def filtrar_jogos_para_atualizar(
                 f"[CACHE {horas_minimas:g}H] {nome}: atualizado em "
                 f"{dt_ultima.astimezone().strftime('%Y-%m-%d %H:%M:%S')} (pulando)"
             )
-        else:
-            pendentes.append(item)
+            continue
+
+        dt_sem_oferta = _parse_data_atualizacao(cache_negativo.get(chave))
+        if dt_sem_oferta is not None and dt_sem_oferta >= limite_utc:
+            chaves_recentes.add(chave)
+            continue
+
+        pendentes.append(item)
 
     pendentes = ordenar_jogos_por_prioridade(
         pendentes, registros_existentes, prioridades=prioridades
@@ -709,6 +740,7 @@ def salvar_csv(
 
     novas_linhas: list[dict] = []
     chaves_atualizadas: set[str] = set()
+    chaves_com_oferta: set[str] = set()
 
     if jogos_consultados_nomes is not None:
         for nome in jogos_consultados_nomes:
@@ -722,6 +754,8 @@ def salvar_csv(
             d["atualizado_em"] = datetime.now().astimezone().isoformat(timespec="seconds")
         ch = normalizar_chave(d.get("jogo") or "")
         chaves_atualizadas.add(ch)
+        if ch:
+            chaves_com_oferta.add(ch)
         if (
             chaves_ludopedia_fallback
             and ch in chaves_ludopedia_fallback
@@ -753,6 +787,21 @@ def salvar_csv(
             if not chave or chave in chaves_atualizadas:
                 continue
             linhas_finais.append({campo: (row.get(campo) or "").strip() for campo in CAMPOS_CSV})
+
+    # Atualiza cache negativo para jogos consultados que retornaram 0 ofertas
+    if jogos_consultados_nomes is not None:
+        cache_neg = _carregar_cache_negativo(caminho_csv)
+        agora_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        alterou_neg = False
+        for ch in chaves_com_oferta:
+            if ch in cache_neg:
+                cache_neg.pop(ch, None)
+                alterou_neg = True
+        for ch in chaves_atualizadas - chaves_com_oferta:
+            cache_neg[ch] = agora_iso
+            alterou_neg = True
+        if alterou_neg:
+            _salvar_cache_negativo(caminho_csv, cache_neg)
 
     if not linhas_finais:
         return

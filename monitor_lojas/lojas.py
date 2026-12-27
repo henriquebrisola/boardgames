@@ -400,8 +400,8 @@ def _encontrar_id_jogo_exato(payload: dict, nome_jogo: str) -> Optional[int]:
 
 
 # Controle global de taxa e cooldown para a API da Ludopedia (evita tempestade de 429)
-LUDOPEDIA_MIN_INTERVAL_SEGUNDOS: float = 0.65
-LUDOPEDIA_COOLDOWN_PADRAO_SEGUNDOS: float = 30.0
+LUDOPEDIA_MIN_INTERVAL_SEGUNDOS: float = 1.1
+LUDOPEDIA_COOLDOWN_PADRAO_SEGUNDOS: float = 45.0
 _ludopedia_lock = threading.Lock()
 _ludopedia_proximo_slot: float = 0.0
 _ludopedia_bloqueado_ate: float = 0.0
@@ -428,13 +428,14 @@ def _registrar_cooldown_ludopedia(resp: Optional[requests.Response] = None) -> f
         if ra.isdigit():
             espera = float(max(5, min(int(ra), 60)))
     with _ludopedia_lock:
-        novo_limite = time.monotonic() + espera
-        if novo_limite > _ludopedia_bloqueado_ate:
-            _ludopedia_bloqueado_ate = novo_limite
-            print(
-                f"[RATE LIMIT] Ludopedia retornou HTTP 429; pausando consultas à API por "
-                f"{espera:.0f}s e usando lojas de fallback."
-            )
+        agora = time.monotonic()
+        if agora < _ludopedia_bloqueado_ate:
+            return max(0.0, _ludopedia_bloqueado_ate - agora)
+        _ludopedia_bloqueado_ate = agora + espera
+        print(
+            f"[RATE LIMIT] Ludopedia retornou HTTP 429; pausando consultas à API por "
+            f"{espera:.0f}s e usando lojas de fallback."
+        )
     return espera
 
 
@@ -459,11 +460,6 @@ def _get_ludopedia_com_retry(
         _aguardar_slot_ludopedia()
         resp = session.get(URL_LUDOPEDIA_API_ANUNCIOS, params=params, headers=headers, timeout=20)
         if resp.status_code == 429:
-            if tentativa < max_tentativas:
-                ra = str(resp.headers.get("Retry-After") or "").strip()
-                espera = float(max(2, min(int(ra), 10))) if ra.isdigit() else 2.5 * tentativa
-                time.sleep(espera)
-                continue
             _registrar_cooldown_ludopedia(resp)
             resp.raise_for_status()
         resp.raise_for_status()
@@ -1510,32 +1506,6 @@ def consultar_todas_lojas_jogo(
                 print(f"[{nome_jogo}] Aviso API Mercado Livre: {exc}")
 
         try:
-            amz_bp, ml_bp, outra_bp = consultar_buscape(session, nome_jogo)
-            if amz_bp is not None and (
-                res.amazon is None or amz_bp.preco < res.amazon.preco
-            ):
-                res.amazon = amz_bp
-            if ml_bp is not None and (
-                res.mercadolivre is None or ml_bp.preco < res.mercadolivre.preco
-            ):
-                res.mercadolivre = ml_bp
-            if outra_bp is not None and (
-                res.outras_lojas is None or outra_bp.preco < res.outras_lojas.preco
-            ):
-                res.outras_lojas = outra_bp
-        except Exception as exc:
-            print(f"[{nome_jogo}] Aviso Buscapé: {exc}")
-
-        try:
-            outra_q3 = consultar_quadradoaocubo(session, nome_jogo)
-            if outra_q3 is not None and (
-                res.outras_lojas is None or outra_q3.preco < res.outras_lojas.preco
-            ):
-                res.outras_lojas = outra_q3
-        except Exception as exc:
-            print(f"[{nome_jogo}] Aviso Quadrado ao Cubo: {exc}")
-
-        try:
             outra_fs = consultar_facilshopping(session, nome_jogo)
             if outra_fs is not None and (
                 res.outras_lojas is None or outra_fs.preco < res.outras_lojas.preco
@@ -1543,6 +1513,34 @@ def consultar_todas_lojas_jogo(
                 res.outras_lojas = outra_fs
         except Exception as exc:
             print(f"[{nome_jogo}] Aviso Fácil Shopping: {exc}")
+
+        # Buscapé e Quadrado ao Cubo rodam apenas como fallback quando ainda não há oferta
+        if res.menor_oferta() is None:
+            try:
+                amz_bp, ml_bp, outra_bp = consultar_buscape(session, nome_jogo)
+                if amz_bp is not None and (
+                    res.amazon is None or amz_bp.preco < res.amazon.preco
+                ):
+                    res.amazon = amz_bp
+                if ml_bp is not None and (
+                    res.mercadolivre is None or ml_bp.preco < res.mercadolivre.preco
+                ):
+                    res.mercadolivre = ml_bp
+                if outra_bp is not None and (
+                    res.outras_lojas is None or outra_bp.preco < res.outras_lojas.preco
+                ):
+                    res.outras_lojas = outra_bp
+            except Exception as exc:
+                print(f"[{nome_jogo}] Aviso Buscapé: {exc}")
+
+            try:
+                outra_q3 = consultar_quadradoaocubo(session, nome_jogo)
+                if outra_q3 is not None and (
+                    res.outras_lojas is None or outra_q3.preco < res.outras_lojas.preco
+                ):
+                    res.outras_lojas = outra_q3
+            except Exception as exc:
+                print(f"[{nome_jogo}] Aviso Quadrado ao Cubo: {exc}")
 
         # SerpApi é acionada apenas como fallback (economiza cota mensal gratuita)
         if SERPAPI_KEY and res.menor_oferta() is None:
