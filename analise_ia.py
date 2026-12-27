@@ -1,16 +1,18 @@
 """
-Gera uma análise executiva por IA (Google Gemini) para o final do e-mail diário.
+Gera uma análise executiva por IA (Google Gemini) para o painel interativo.
 
 Quando GEMINI_API_KEY está configurada no .env ou nas variáveis de ambiente,
-consulta a API oficial do Gemini (via requests, sem dependências extras).
-Caso a chave não esteja configurada ou a API falhe, gera automaticamente uma
-análise objetiva baseada nos indicadores coletados.
+consulta a API oficial do Gemini (via requests, sem dependências extras),
+com fallback automático entre modelos e análise heurística local.
 """
 
 import os
+import re
 from typing import Optional
 
 import requests
+
+from alerta_outliers import detectar_outliers
 
 try:
     from monitor_lojas.config import GEMINI_API_KEY, GEMINI_MODEL
@@ -38,23 +40,51 @@ def _fmt_brl(valor: Optional[float]) -> str:
     return f"R$ {valor:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
 
 
+def _maior_desconto_pct(motivos: list[str]) -> int:
+    valores = [int(m) for texto in (motivos or []) for m in re.findall(r"-(\d+)%", texto)]
+    return max(valores) if valores else 0
+
+
 def _montar_contexto_prompt(resumo: dict) -> str:
     linhas: list[str] = []
 
+    # 1) Caixas Premiadas (com mediana, cobertura, extras e À La Carte)
     caixas = resumo.get("caixas_premiadas") or []
     if caixas:
         linhas.append("CAIXAS PREMIADAS:")
         for c in caixas:
             status = "VALE A PENA" if c.get("vale_a_pena") else "NÃO VALE"
             chance = c.get("chance_acima_preco_pct")
-            chance_txt = f", chance>pago={chance:.1f}%" if chance is not None else ""
-            linhas.append(
-                f"- {c.get('caixa')} [{status}]: preço={_fmt_brl(c.get('preco_caixa_brl'))}, "
-                f"média={_fmt_brl(c.get('media_brl'))}{chance_txt}, "
-                f"menor={c.get('menor_jogo')} ({_fmt_brl(c.get('menor_preco_brl'))}), "
-                f"maior={c.get('maior_jogo')} ({_fmt_brl(c.get('maior_preco_brl'))})"
+            chance_txt = f", chance>pago={float(chance):.1f}%" if chance is not None else ""
+            mediana_txt = (
+                f", mediana={_fmt_brl(c.get('mediana_brl'))}"
+                if c.get("mediana_brl") is not None
+                else ""
             )
+            cobertura_txt = (
+                f", precificados={c.get('jogos_com_preco', 0)}/{c.get('jogos_total', 0)}"
+                if c.get("jogos_total")
+                else ""
+            )
+            extras_txt = f", extras={c['bonus_extras']}" if c.get("bonus_extras") else ""
+            alacarte_tag = " [À LA CARTE]" if c.get("eh_alacarte") else ""
+            linhas.append(
+                f"- {c.get('caixa')}{alacarte_tag} [{status}]: preço={_fmt_brl(c.get('preco_caixa_brl'))}, "
+                f"média={_fmt_brl(c.get('media_brl'))}{mediana_txt}{chance_txt}{cobertura_txt}, "
+                f"menor={c.get('menor_jogo')} ({_fmt_brl(c.get('menor_preco_brl'))}), "
+                f"maior={c.get('maior_jogo')} ({_fmt_brl(c.get('maior_preco_brl'))}){extras_txt}"
+            )
+            if c.get("eh_alacarte") and c.get("melhor_selecao"):
+                partes_sel = []
+                for grp in c["melhor_selecao"]:
+                    nomes_g = ", ".join(
+                        f"{e['jogo']} ({_fmt_brl(e['preco_brl'])})"
+                        for e in (grp.get("escolhidos") or [])
+                    )
+                    partes_sel.append(f"{grp['grupo']}({grp['max_escolhas']}): {nomes_g}")
+                linhas.append(f"  Melhor seleção À La Carte: {' | '.join(partes_sel)}")
 
+    # 2) Referência de Nerdoletas + Alertas em NL
     ref_nl = resumo.get("mediana_brl_nl")
     if ref_nl:
         linhas.append(
@@ -73,24 +103,49 @@ def _montar_contexto_prompt(resumo: dict) -> str:
                 f"({r.get('loja_menor_preco')}){prazo} | {r.get('motivo_alerta', '')}"
             )
 
+    # 3) Lista de Desejos (com taxa R$/NL, urgência e motivo do desconto)
     desejos = resumo.get("oportunidades_desejos") or []
     if desejos:
         linhas.append(f"LISTA DE DESEJOS ({len(desejos)}):")
-        for d in desejos[:8]:
+        for d in desejos[:10]:
+            extras_d: list[str] = []
+            if d.get("horas_restantes"):
+                extras_d.append(f"expira={d['horas_restantes']}h")
+            if d.get("brl_por_nerdoleta"):
+                extras_d.append(f"taxa=R${d['brl_por_nerdoleta']}/NL")
+            if d.get("motivo_alerta"):
+                extras_d.append(str(d["motivo_alerta"]))
+            det_d = f" | {' · '.join(extras_d)}" if extras_d else ""
             linhas.append(
                 f"- [{str(d.get('tipo') or '').upper()}] {d.get('jogo')}: "
                 f"NL={d.get('valor_nerdoletas') or '-'}, R$={d.get('menor_preco_brl') or '-'} "
-                f"({d.get('loja_menor_preco') or '-'})"
+                f"({d.get('loja_menor_preco') or '-'}){det_d}"
             )
 
-    alertas_r = resumo.get("alertas_reais") or []
+    # 4) Top Alertas em Reais — ordenados por MAIOR % DE DESCONTO (não menor preço absoluto)
+    alertas_r = sorted(
+        list(resumo.get("alertas_reais") or []),
+        key=lambda a: (-_maior_desconto_pct(a.get("motivos") or []), float(a.get("preco") or 0)),
+    )
     if alertas_r:
-        linhas.append(f"TOP ALERTAS EM REAIS (total={len(alertas_r)}):")
+        linhas.append(f"TOP 10 MAIORES DESCONTOS EM REAIS (total={len(alertas_r)}):")
         for a in alertas_r[:10]:
             motivos = "; ".join(a.get("motivos") or [])
             linhas.append(
                 f"- {a.get('jogo')}: {_fmt_brl(a.get('preco'))} ({a.get('loja')}) | {motivos}"
             )
+
+    # 5) Outliers destacados + Cobertura geral
+    outliers = detectar_outliers(resumo)
+    if outliers:
+        linhas.append(f"OUTLIERS DESTACADOS ({len(outliers)}):")
+        for o in outliers[:8]:
+            linhas.append(f"- [{o['tipo']}] {o['titulo']}: {o['valor_txt']} | {o['detalhe']}")
+
+    tot_com = resumo.get("total_jogos_com_preco")
+    tot_mon = resumo.get("total_jogos_monitorados")
+    if tot_com is not None and tot_mon:
+        linhas.append(f"COBERTURA GERAL: {tot_com}/{tot_mon} jogos precificados.")
 
     return "\n".join(linhas)
 
@@ -152,12 +207,17 @@ def gerar_analise_heuristica(resumo: dict) -> list[str]:
             f"Lista de Desejos: {len(desejos)} oportunidade(s) ativa(s) hoje, com destaque para {nomes}."
         )
 
-    alertas_r = resumo.get("alertas_reais") or []
+    alertas_r = sorted(
+        list(resumo.get("alertas_reais") or []),
+        key=lambda a: (-_maior_desconto_pct(a.get("motivos") or []), float(a.get("preco") or 0)),
+    )
     if alertas_r:
         top_r = alertas_r[0]
+        desc_r = _maior_desconto_pct(top_r.get("motivos") or [])
+        desc_txt = f" (-{desc_r}%)" if desc_r else ""
         pontos.append(
-            f"Oportunidades em Reais: {len(alertas_r)} alerta(s) válido(s) após filtros de qualidade "
-            f"(ex.: {top_r.get('jogo')} por {_fmt_brl(top_r.get('preco'))} em {top_r.get('loja')})."
+            f"Oportunidades em Reais: {len(alertas_r)} alerta(s) válido(s), maior desconto em "
+            f"{top_r.get('jogo')} por {_fmt_brl(top_r.get('preco'))}{desc_txt} ({top_r.get('loja')})."
         )
 
     if not pontos:
@@ -189,8 +249,10 @@ def gerar_analise_ia(
             "MAIS VANTAJOSO é comprar/trocar com Nerdoletas, pois cada NL rende mais reais.\n"
             "Com base exclusivamente nos dados abaixo do monitoramento de hoje, escreva de 3 a 5 tópicos curtos "
             "e objetivos em português do Brasil (uma linha por tópico, começando com '- ', sem negrito/markdown) "
-            "destacando: (1) veredito prático sobre Caixas Premiadas, (2) melhores oportunidades em Nerdoletas/leilões, "
-            "(3) destaques da Lista de Desejos ou melhores descontos reais em R$, e (4) uma recomendação final de ação.\n\n"
+            "destacando: (1) veredito prático sobre Caixas Premiadas (considerando média vs mediana, risco e À La Carte se houver), "
+            "(2) melhores oportunidades em Nerdoletas/leilões, "
+            "(3) destaques da Lista de Desejos (indicando se vale pagar em NL ou R$) e maiores descontos reais em R$/outliers, "
+            "e (4) uma recomendação final de ação.\n\n"
             f"{contexto}"
         )
         sess = session or requests.Session()

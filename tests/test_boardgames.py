@@ -1436,6 +1436,59 @@ class TestCaixasPremiadas(unittest.TestCase):
             corpo_html.index("Análise por IA"),
         )
 
+        # Contexto enriquecido: ordena R$ por maior % desconto (não menor preço), inclui mediana, À La Carte, taxa NL e outliers
+        resumo_ctx = {
+            "mediana_brl_nl": 0.30,
+            "total_jogos_com_preco": 900,
+            "total_jogos_monitorados": 1000,
+            "caixas_premiadas": [
+                {
+                    "caixa": "Caixa Natal",
+                    "preco_caixa_brl": 200.0,
+                    "media_brl": 310.0,
+                    "mediana_brl": 240.0,
+                    "chance_acima_preco_pct": 75.0,
+                    "jogos_com_preco": 24,
+                    "jogos_total": 24,
+                    "menor_jogo": "Caper",
+                    "menor_preco_brl": 126.0,
+                    "maior_jogo": "Deep Regrets",
+                    "maior_preco_brl": 782.0,
+                    "bonus_extras": "2 Cupons",
+                    "eh_alacarte": True,
+                    "melhor_selecao": [
+                        {"grupo": "Grandes", "max_escolhas": 1, "escolhidos": [{"jogo": "Deep Regrets", "preco_brl": 782.0}]}
+                    ],
+                    "vale_a_pena": True,
+                }
+            ],
+            "oportunidades_desejos": [
+                {
+                    "tipo": "leilao",
+                    "jogo": "Harmonies",
+                    "valor_nerdoletas": 300,
+                    "horas_restantes": "3.5",
+                    "menor_preco_brl": "250.00",
+                    "loja_menor_preco": "Ludopedia",
+                    "brl_por_nerdoleta": "0.8333",
+                    "motivo_alerta": "+177% vs mediana",
+                }
+            ],
+            "alertas_reais": [
+                {"jogo": "Baratinho", "preco": 15.0, "loja": "L1", "motivos": ["-21% vs mediana 90d (R$ 19.00)"]},
+                {"jogo": "Galactic Cruise", "preco": 519.87, "loja": "Bravo", "motivos": ["-59% abaixo da 2ª loja (R$ 1282.00)"]},
+            ],
+        }
+        ctx = analise_ia._montar_contexto_prompt(resumo_ctx)
+        self.assertIn("mediana=R$ 240,00", ctx)
+        self.assertIn("precificados=24/24", ctx)
+        self.assertIn("Melhor seleção À La Carte", ctx)
+        self.assertIn("taxa=R$0.8333/NL", ctx)
+        self.assertIn("expira=3.5h", ctx)
+        self.assertIn("OUTLIERS DESTACADOS", ctx)
+        self.assertIn("COBERTURA GERAL: 900/1000", ctx)
+        self.assertLess(ctx.index("Galactic Cruise"), ctx.index("Baratinho"))
+
     def test_grafico_caixa_inclui_links_nos_jogos(self):
         resumo = {
             "caixas_premiadas": [
