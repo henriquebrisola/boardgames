@@ -5,8 +5,8 @@ on:
     branches:
       - main
   schedule:
-    # A cada 4 horas (6x/dia) usando modo incremental inteligente
-    - cron: "0 */4 * * *"
+    # A cada 4 horas em minuto fora de pico (:17 evita descarte do agendador do GitHub em :00)
+    - cron: "17 */4 * * *"
   workflow_dispatch:
     inputs:
       so_caixas:

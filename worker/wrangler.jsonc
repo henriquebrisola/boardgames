@@ -14,5 +14,8 @@
     "GITHUB_WORKFLOW": "monitor_diario.yml",
     "ALLOWED_ORIGIN": "https://henriquebrisola.github.io",
     "COOLDOWN_MINUTES": "10"
+  },
+  "triggers": {
+    "crons": ["17 */4 * * *"]
   }
 }
