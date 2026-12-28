@@ -535,6 +535,7 @@ def avaliar_caixas_premiadas(
                     "loja": info["loja"],
                     "url": info["url"],
                     "abaixo_metade": abaixo_metade,
+                    "sem_preco": False,
                 }
                 itens_avaliados.append(item)
                 linhas_jogos.append(
@@ -552,16 +553,27 @@ def avaliar_caixas_premiadas(
                 )
             else:
                 sem_preco.append(nome_jogo)
+                # Apenas nas caixas premiadas, jogos sem preço entram no cálculo como R$ 0,00
+                itens_avaliados.append(
+                    {
+                        "jogo": nome_jogo,
+                        "preco_brl": 0.0,
+                        "loja": "Sem preço",
+                        "url": "",
+                        "abaixo_metade": True,
+                        "sem_preco": True,
+                    }
+                )
                 linhas_jogos.append(
                     {
                         "caixa": caixa.nome,
                         "slug": caixa.slug,
                         "preco_caixa_brl": f"{caixa.preco_brl:.2f}",
                         "jogo": nome_jogo,
-                        "preco_jogo_brl": "",
-                        "loja": "",
+                        "preco_jogo_brl": "0.00",
+                        "loja": "Sem preço",
                         "url_jogo": "",
-                        "abaixo_metade_caixa": "",
+                        "abaixo_metade_caixa": "sim",
                         "url_caixa": caixa.url,
                     }
                 )
@@ -646,6 +658,7 @@ def avaliar_caixas_premiadas(
                     f"Menor jogo ({menor_jogo}: {_fmt_brl_ptbr(menor_preco)}) < 50% da caixa ({_fmt_brl_ptbr(metade_caixa)})"
                 )
 
+        jogos_com_preco_real = sum(1 for i in itens_avaliados if not i.get("sem_preco"))
         motivo_veredito = " | ".join(motivos)
         resultado = {
             "caixa": caixa.nome,
@@ -654,7 +667,7 @@ def avaliar_caixas_premiadas(
             "preco_caixa_brl": caixa.preco_brl,
             "caixas_restantes": caixa.caixas_restantes,
             "jogos_total": len(caixa.jogos),
-            "jogos_com_preco": len(itens_avaliados),
+            "jogos_com_preco": jogos_com_preco_real,
             "jogos_sem_preco": sem_preco,
             "media_brl": media_brl,
             "mediana_brl": mediana_brl,
@@ -686,7 +699,7 @@ def avaliar_caixas_premiadas(
                 "preco_caixa_brl": f"{caixa.preco_brl:.2f}",
                 "caixas_restantes": "" if caixa.caixas_restantes is None else caixa.caixas_restantes,
                 "jogos_total": len(caixa.jogos),
-                "jogos_com_preco": len(itens_avaliados),
+                "jogos_com_preco": jogos_com_preco_real,
                 "jogos_sem_preco": len(sem_preco),
                 "media_brl": f"{media_brl:.2f}" if media_brl is not None else "",
                 "mediana_brl": f"{mediana_brl:.2f}" if mediana_brl is not None else "",

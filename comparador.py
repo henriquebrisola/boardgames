@@ -256,10 +256,12 @@ def sincronizar_jogos_py(
     nomes_jogos: list[str],
     chaves_colecao: Optional[set[str]] = None,
     caminho_jogos_py: Path = CAMINHO_JOGOS_PY,
+    nomes_obrigatorios: Optional[list[str]] = None,
 ) -> tuple[list[dict], int]:
     """
     Preserva os jogos existentes em JOGOS e adiciona nomes inéditos que não façam
-    parte da coleção (Tenho ou Favoritos).
+    parte da coleção (Tenho ou Favoritos). Jogos em `nomes_obrigatorios` (ex.:
+    itens de Caixas Premiadas) são sempre monitorados mesmo se estiverem na coleção.
     """
     import monitor_lojas.jogos as jogos_mod
 
@@ -278,13 +280,16 @@ def sincronizar_jogos_py(
         chaves_existentes.add(chave)
         nova_lista.append({"nome": nome_atual, "url": item.get("url")})
 
+    chaves_obrigatorias = {
+        normalizar_chave(n) for n in (nomes_obrigatorios or []) if (n or "").strip()
+    }
     adicionados = 0
     for nome in nomes_jogos:
         nome_limpo = (nome or "").strip()
         chave = normalizar_chave(nome_limpo)
         if not chave or chave in chaves_existentes:
             continue
-        if chaves_colecao and chave in chaves_colecao:
+        if chaves_colecao and chave in chaves_colecao and chave not in chaves_obrigatorias:
             continue
         chaves_existentes.add(chave)
         nova_lista.append({"nome": nome_limpo, "url": None})

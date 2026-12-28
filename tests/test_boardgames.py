@@ -44,6 +44,10 @@ class TestLudopediaParser(unittest.TestCase):
             lp_parser.nome_canonico_jogo("Mlem"),
             "MLEM: Space Agency",
         )
+        self.assertEqual(
+            lp_parser.nome_canonico_jogo("Homem Morcego"),
+            "Homem-Morcego: O Jogo de Cartas",
+        )
 
     def test_parse_ofertas_api_fallback_leilao(self):
         payload_venda = {
@@ -1308,6 +1312,32 @@ class TestCaixasPremiadas(unittest.TestCase):
             precos = {j["jogo"]: j["preco_brl"] for j in res[0]["jogos_detalhe"]}
             self.assertEqual(precos["Luthier"], 572.05)
             self.assertEqual(precos["Got Five!"], 173.05)
+            # Jogo sem preço entra apenas na caixa como R$ 0,00
+            self.assertEqual(precos["Jogo Sem Nada"], 0.0)
+            self.assertEqual(res[0]["menor_jogo"], "Jogo Sem Nada")
+            self.assertEqual(res[0]["menor_preco_brl"], 0.0)
+            self.assertFalse(res[0]["vale_a_pena"])
+            self.assertAlmostEqual(res[0]["media_brl"], (572.05 + 173.05 + 0.0) / 3.0, places=2)
+
+            # E continua aparecendo como sem preço no painel HTML
+            html_cx = painel_html.montar_painel_html({"caixas_premiadas": res})
+            self.assertIn("Prioritários sem preço", html_cx)
+            self.assertIn("1/3", html_cx)
+            self.assertIn("Jogo Sem Nada", html_cx)
+
+    def test_sincronizar_jogos_mantem_obrigatorios_mesmo_na_colecao(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            jogos_path = Path(tmp) / "jogos.py"
+            lista, adicionados = comparador.sincronizar_jogos_py(
+                ["DC Arena", "Jogo Colecao Ignorado"],
+                chaves_colecao={"dc arena", "jogo colecao ignorado"},
+                caminho_jogos_py=jogos_path,
+                nomes_obrigatorios=["DC Arena"],
+            )
+            nomes = {j["nome"] for j in lista}
+            self.assertEqual(adicionados, 1)
+            self.assertIn("DC Arena", nomes)
+            self.assertNotIn("Jogo Colecao Ignorado", nomes)
 
     def test_alacarte_escolhe_jogos_mais_valiosos_por_grupo(self):
         html_al = """
@@ -1504,6 +1534,8 @@ class TestCaixasPremiadas(unittest.TestCase):
                     "jogos_detalhe": [
                         {"jogo": "MLEM", "preco_brl": 136.0, "loja": "Ludopedia", "url": "https://ludopedia.com.br/produto/1/mlem"},
                         {"jogo": "Rebirth", "preco_brl": 550.0, "loja": "Ludopedia", "url": "https://ludopedia.com.br/produto/2/rebirth"},
+                        {"jogo": "For the Quest", "preco_brl": 150.0, "loja": "Preço manual", "url": ""},
+                        {"jogo": "Jogo Desconhecido", "preco_brl": 0.0, "loja": "Sem preço", "url": "", "sem_preco": True},
                     ],
                 }
             ]
@@ -1511,6 +1543,11 @@ class TestCaixasPremiadas(unittest.TestCase):
         corpo_html = painel_html.montar_painel_html(resumo)
         self.assertIn("href='https://ludopedia.com.br/produto/1/mlem'", corpo_html)
         self.assertIn("href='https://ludopedia.com.br/produto/2/rebirth'", corpo_html)
+        self.assertIn(">MLEM</a>", corpo_html)
+        self.assertNotIn("MLEM*", corpo_html)
+        self.assertIn("For the Quest*", corpo_html)
+        self.assertIn("Jogo Desconhecido*", corpo_html)
+        self.assertIn("Jogos marcados com asterisco não tiveram preço encontrado nas lojas online", corpo_html)
 
     def test_alerta_outliers_deteccao_e_deduplicacao(self):
         import alerta_outliers

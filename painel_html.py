@@ -124,9 +124,14 @@ def _coletar_sem_preco(
     for c in caixas:
         for j in c.get("jogos_detalhe") or []:
             nome = str(j.get("jogo") or "").strip()
-            if nome:
-                chave = chave_canonica_jogo(nome)
-                todos.setdefault(chave, nome)
+            if not nome:
+                continue
+            chave = chave_canonica_jogo(nome)
+            todos.setdefault(chave, nome)
+            if j.get("sem_preco") or float(j.get("preco_brl") or 0) <= 0:
+                if chave not in tem_preco:
+                    sem_preco.setdefault(chave, nome)
+            else:
                 tem_preco.add(chave)
                 sem_preco.pop(chave, None)
         for nome_sp in c.get("jogos_sem_preco") or []:
@@ -156,6 +161,26 @@ def _badge(texto: str, classe: str) -> str:
     return f"<span class='badge {classe}'>{_esc(texto)}</span>"
 
 
+def _eh_sem_preco_online(loja: object, preco: object = None, sem_preco_flag: bool = False) -> bool:
+    """Retorna True quando o jogo não teve preço encontrado online (sem preço ou preço manual)."""
+    if sem_preco_flag:
+        return True
+    loja_norm = chave_canonica_jogo(str(loja or ""))
+    if loja_norm in ("preco manual", "sem preco"):
+        return True
+    if preco in (None, ""):
+        return True
+    try:
+        return float(str(preco).replace("R$", "").replace(",", ".").strip()) <= 0
+    except ValueError:
+        return True
+
+
+def _rotulo_jogo(nome: object, sem_preco_online: bool) -> str:
+    texto = str(nome or "").strip()
+    return f"{texto}*" if (texto and sem_preco_online) else texto
+
+
 def _render_grafico_caixa(c: dict) -> str:
     jogos_det = sorted(
         c.get("jogos_detalhe") or [],
@@ -181,10 +206,12 @@ def _render_grafico_caixa(c: dict) -> str:
         loja = str(j.get("loja") or "").strip()
         loja_tip = f" title='{_esc(loja)}'" if loja else ""
         url_j = str(j.get("url") or "").strip()
+        marcado = _eh_sem_preco_online(loja, p, bool(j.get("sem_preco")))
+        nome_exib = _rotulo_jogo(j.get("jogo"), marcado)
         nome_j_html = (
-            f"<a href='{_esc(url_j)}' target='_blank' rel='noopener'>{_esc(j.get('jogo'))}</a>"
+            f"<a href='{_esc(url_j)}' target='_blank' rel='noopener'>{_esc(nome_exib)}</a>"
             if url_j
-            else _esc(j.get("jogo"))
+            else _esc(nome_exib)
         )
         linhas.append(
             f"<div class='chart-row' data-search='{_esc(str(j.get('jogo') or '').lower())}'>"
@@ -235,13 +262,33 @@ def _render_caixas_body(caixas: list[dict]) -> str:
             if chance is not None
             else ""
         )
+        sem_preco_por_chave = {
+            chave_canonica_jogo(str(j.get("jogo") or "")): _eh_sem_preco_online(
+                j.get("loja"), j.get("preco_brl"), bool(j.get("sem_preco"))
+            )
+            for j in (c.get("jogos_detalhe") or [])
+        }
+        menor_nome = _rotulo_jogo(
+            c.get("menor_jogo"),
+            sem_preco_por_chave.get(
+                chave_canonica_jogo(str(c.get("menor_jogo") or "")),
+                (c.get("menor_preco_brl") or 0) <= 0,
+            ),
+        )
+        maior_nome = _rotulo_jogo(
+            c.get("maior_jogo"),
+            sem_preco_por_chave.get(
+                chave_canonica_jogo(str(c.get("maior_jogo") or "")),
+                (c.get("maior_preco_brl") or 0) <= 0,
+            ),
+        )
         menor_str = (
-            f"{c.get('menor_jogo')}: {_fmt_brl(c.get('menor_preco_brl'))}"
+            f"{menor_nome}: {_fmt_brl(c.get('menor_preco_brl'))}"
             if c.get("menor_preco_brl") is not None
             else "—"
         )
         maior_str = (
-            f"{c.get('maior_jogo')}: {_fmt_brl(c.get('maior_preco_brl'))}"
+            f"{maior_nome}: {_fmt_brl(c.get('maior_preco_brl'))}"
             if c.get("maior_preco_brl") is not None
             else "—"
         )
@@ -253,7 +300,7 @@ def _render_caixas_body(caixas: list[dict]) -> str:
             linhas_g = []
             for grp in c["melhor_selecao"]:
                 nomes_g = ", ".join(
-                    f"{_esc(e['jogo'])} ({_esc(_fmt_brl(e['preco_brl']))})"
+                    f"{_esc(_rotulo_jogo(e['jogo'], _eh_sem_preco_online(e.get('loja'), e.get('preco_brl'))))} ({_esc(_fmt_brl(e['preco_brl']))})"
                     for e in grp.get("escolhidos") or []
                 )
                 linhas_g.append(
@@ -302,10 +349,14 @@ def _render_nerdoletas_body(alertas_nl: list[dict]) -> str:
             tipo = _badge("TROCA", "b-blue")
 
         url_nd = r.get("url_nerdolada") or ""
+        nome_nd = _rotulo_jogo(
+            r["jogo"],
+            _eh_sem_preco_online(r.get("loja_menor_preco"), r.get("menor_preco_brl")),
+        )
         nome = (
-            f"<a href='{_esc(url_nd)}' target='_blank' rel='noopener'>{_esc(r['jogo'])} &rsaquo;</a>"
+            f"<a href='{_esc(url_nd)}' target='_blank' rel='noopener'>{_esc(nome_nd)} &rsaquo;</a>"
             if url_nd
-            else _esc(r["jogo"])
+            else _esc(nome_nd)
         )
         url_loja = r.get("url_menor_preco") or ""
         loja = (
@@ -356,10 +407,14 @@ def _render_desejos_body(desejos: list[dict], ref_nl: Optional[float]) -> str:
             if tipo in ("leilao", "troca")
             else (d.get("url_menor_preco") or "")
         )
+        nome_d = _rotulo_jogo(
+            d["jogo"],
+            _eh_sem_preco_online(d.get("loja_menor_preco"), d.get("menor_preco_brl")),
+        )
         nome = (
-            f"<a href='{_esc(url_p)}' target='_blank' rel='noopener'>{_esc(d['jogo'])} &rsaquo;</a>"
+            f"<a href='{_esc(url_p)}' target='_blank' rel='noopener'>{_esc(nome_d)} &rsaquo;</a>"
             if url_p
-            else _esc(d["jogo"])
+            else _esc(nome_d)
         )
 
         if tipo in ("leilao", "troca"):
@@ -428,10 +483,11 @@ def _render_reais_body(alertas_reais: list[dict]) -> str:
         badge_desc = (_badge(f"-{maior_desc}%", "b-green") + " ") if maior_desc else ""
         motivos_html = "<br>".join(_esc(_fmt_brl_em_texto(m)) for m in motivos)
         url = a.get("url") or ""
+        nome_r = _rotulo_jogo(a["jogo"], _eh_sem_preco_online(a.get("loja"), a.get("preco")))
         nome = (
-            f"<a href='{_esc(url)}' target='_blank' rel='noopener'>{_esc(a['jogo'])} &rsaquo;</a>"
+            f"<a href='{_esc(url)}' target='_blank' rel='noopener'>{_esc(nome_r)} &rsaquo;</a>"
             if url
-            else _esc(a["jogo"])
+            else _esc(nome_r)
         )
         extra_cls = " extra-reais hidden" if idx >= 10 else ""
         rows.append(
@@ -477,7 +533,7 @@ def _render_cobertura_body(
     lista_html = (
         "<div class='chips'>"
         + "".join(
-            f"<span class='chip' data-search='{_esc(nome.lower())}'>{_esc(nome)}</span>"
+            f"<span class='chip' data-search='{_esc(nome.lower())}'>{_esc(_rotulo_jogo(nome, True))}</span>"
             for nome in jogos_sem_preco
         )
         + "</div>"
@@ -917,7 +973,11 @@ def montar_painel_html(
     </main>
 
     <footer>
-      Quanto maior o valor em <strong>R$/NL</strong>, mais suas Nerdoletas rendem naquela troca ou leilão.
+      <div>Quanto maior o valor em <strong>R$/NL</strong>, mais suas Nerdoletas rendem naquela troca ou leilão.</div>
+      <div style="margin-top:6px;">
+        <strong>*</strong> Jogos marcados com asterisco não tiveram preço encontrado nas lojas online
+        (podem estar usando valor manual cadastrado ou R$ 0,00 nas Caixas Premiadas).
+      </div>
     </footer>
   </div>
 

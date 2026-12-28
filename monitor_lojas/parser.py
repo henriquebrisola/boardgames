@@ -57,6 +57,7 @@ ALIASES_JOGOS: dict[str, str] = {
     "os palacios de carrara": "Os Palácios de Carrara: Segunda Edição",
     "palacios de carrara segunda edicao": "Os Palácios de Carrara: Segunda Edição",
     "mlem": "MLEM: Space Agency",
+    "homem morcego": "Homem-Morcego: O Jogo de Cartas",
 }
 
 

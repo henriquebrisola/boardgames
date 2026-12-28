@@ -197,7 +197,9 @@ def executar_tudo(
             nomes_trocas + nomes_leiloes + nomes_caixas + nomes_desejos + nomes_nerdopedia
         )
         jogos_lista, adicionados = sincronizar_jogos_py(
-            nomes_para_monitorar, chaves_colecao=chaves_colecao
+            nomes_para_monitorar,
+            chaves_colecao=chaves_colecao,
+            nomes_obrigatorios=nomes_caixas,
         )
         print(
             f"[JOGOS] {len(jogos_lista)} jogo(s) monitorado(s) ({adicionados} novo(s))."
