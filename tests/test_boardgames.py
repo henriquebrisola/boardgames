@@ -1030,6 +1030,55 @@ class TestPainelHtml(unittest.TestCase):
             (None, None, None),
         )
 
+    def test_parse_e_consulta_leilao_finalizado_ludopedia(self):
+        html_ok = """
+        <html><head><title>Terrorscape (R$ 620,00)</title></head><body>
+          <div id="produto-view">
+            <h1>Terrorscape</h1>
+            <div>Leilão Finalizado (26/07 22:00)</div>
+            <div>Lance Vencedor: R$ 610,00</div>
+          </div>
+        </body></html>
+        """
+        oferta = lojas.parse_ludopedia_leilao_finalizado_html(
+            html_ok, "Terrorscape", "https://ludopedia.com.br/produto/391796/terrorscape"
+        )
+        self.assertIsNotNone(oferta)
+        self.assertEqual(oferta.preco, 610.0)
+        self.assertEqual(oferta.loja, "Ludopedia (Leilão Finalizado)")
+        self.assertEqual(oferta.url, "https://ludopedia.com.br/produto/391796/terrorscape")
+
+        # Rejeita expansão em leilão finalizado
+        html_exp = """
+        <html><body><h1>Terrorscape: Feral Instincts</h1>
+        <div>Leilão Finalizado</div><div>Lance Vencedor: R$ 190,00</div></body></html>
+        """
+        self.assertIsNone(
+            lojas.parse_ludopedia_leilao_finalizado_html(
+                html_exp, "Terrorscape", "https://ludopedia.com.br/produto/999/exp"
+            )
+        )
+
+        # Consulta via SerpApi escolhe o maior id_produto (mais recente)
+        lojas.resetar_estado_serpapi()
+        resp_serp = mock.Mock()
+        resp_serp.status_code = 200
+        resp_serp.json.return_value = {
+            "organic_results": [
+                {"link": "https://ludopedia.com.br/produto/300000/terrorscape"},
+                {"link": "https://ludopedia.com.br/produto/391796/terrorscape"},
+            ]
+        }
+        resp_pag = mock.Mock()
+        resp_pag.status_code = 200
+        resp_pag.text = html_ok
+        sess = mock.Mock()
+        sess.get.side_effect = [resp_serp, resp_pag]
+        res = lojas.consultar_ludopedia_leilao_finalizado(sess, "Terrorscape", api_key="fake")
+        self.assertIsNotNone(res)
+        self.assertEqual(res.preco, 610.0)
+        self.assertEqual(res.url, "https://ludopedia.com.br/produto/391796/terrorscape")
+
     def test_preco_manual_ultimo_recurso(self):
         from monitor_lojas import precos_manuais
 

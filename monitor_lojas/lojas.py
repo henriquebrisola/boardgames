@@ -1453,6 +1453,128 @@ def consultar_serpapi(
         return None, None, None
 
 
+def parse_ludopedia_leilao_finalizado_html(
+    html: str, nome_jogo: str, url: str
+) -> Optional[OfertaLoja]:
+    """
+    Extrai o Lance Vencedor (em R$) de uma página /produto/<id>/<slug> de leilão
+    finalizado na Ludopedia, validando que se trata do jogo base.
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    texto = normalizar_texto(soup.get_text(" ", strip=True))
+    texto_norm = normalizar_chave(texto)
+    if "lance vencedor" not in texto_norm and "leilao finalizado" not in texto_norm:
+        return None
+
+    h1 = soup.find("h1")
+    titulo_raw = normalizar_texto(h1.get_text(" ", strip=True)) if h1 else ""
+    if not titulo_raw and soup.title:
+        titulo_raw = normalizar_texto(soup.title.get_text(" ", strip=True))
+    titulo = re.sub(r"\s*\(R\$\s*[\d.,]+\)\s*$", "", titulo_raw).strip()
+    if not titulo:
+        return None
+
+    nome_busca = nome_canonico_jogo(nome_jogo)
+    if (
+        motivo_rejeicao_jogo_base(nome_jogo, titulo, "") is not None
+        and motivo_rejeicao_jogo_base(nome_busca, titulo, "") is not None
+    ):
+        return None
+    if eh_anuncio_nao_base_pela_pagina(html) is not None:
+        return None
+
+    m = re.search(
+        r"lance\s+vencedor\s*:?\s*(R\$\s*[\d.,]+)",
+        texto,
+        re.IGNORECASE,
+    )
+    if not m:
+        return None
+    preco = parse_preco_brl(m.group(1))
+    if preco is None or preco <= 0:
+        return None
+
+    return OfertaLoja(
+        loja="Ludopedia (Leilão Finalizado)",
+        preco=preco,
+        condicao="usado",
+        titulo=titulo,
+        url=url,
+    )
+
+
+def consultar_ludopedia_leilao_finalizado(
+    session: requests.Session,
+    nome_jogo: str,
+    api_key: Optional[str] = None,
+) -> Optional[OfertaLoja]:
+    """
+    Fallback para jogos sem nenhum anúncio ativo: busca páginas de leilões
+    finalizados na Ludopedia (/produto/<id>/...) via SerpApi (Google Search)
+    e extrai o Lance Vencedor do leilão mais recente do jogo base.
+    """
+    global _serpapi_bloqueado
+    key = (api_key or SERPAPI_KEY or "").strip()
+    if not key:
+        return None
+    with _serpapi_lock:
+        if _serpapi_bloqueado:
+            return None
+
+    try:
+        termo = nome_canonico_jogo(nome_jogo)
+        resp = session.get(
+            URL_SERPAPI_SEARCH,
+            params={
+                "engine": "google",
+                "q": f'site:ludopedia.com.br/produto/ "{termo}" "Lance Vencedor"',
+                "google_domain": "google.com.br",
+                "gl": "br",
+                "hl": "pt-br",
+                "num": 5,
+                "api_key": key,
+            },
+            timeout=25,
+        )
+        if resp.status_code in (401, 402, 429):
+            with _serpapi_lock:
+                if not _serpapi_bloqueado:
+                    _serpapi_bloqueado = True
+                    print(
+                        f"[SERPAPI] HTTP {resp.status_code} (chave inválida ou cota esgotada); "
+                        "desativando SerpApi pelo restante da execução."
+                    )
+            return None
+        if resp.status_code != 200:
+            return None
+
+        urls_prod: list[tuple[int, str]] = []
+        vistos: set[str] = set()
+        for item in (resp.json().get("organic_results") or []):
+            link = str(item.get("link") or "").strip()
+            m_id = re.search(r"ludopedia\.com\.br/produto/(\d+)/", link, re.IGNORECASE)
+            if not m_id or link in vistos:
+                continue
+            vistos.add(link)
+            urls_prod.append((int(m_id.group(1)), link))
+
+        # Prioriza o leilão finalizado mais recente (maior id_produto)
+        urls_prod.sort(key=lambda par: -par[0])
+        for _, link in urls_prod[:3]:
+            try:
+                r_pag = session.get(link, headers=HEADERS, timeout=15)
+                if r_pag.status_code != 200:
+                    continue
+                oferta = parse_ludopedia_leilao_finalizado_html(r_pag.text, nome_jogo, link)
+                if oferta is not None:
+                    return oferta
+            except requests.RequestException:
+                continue
+        return None
+    except (requests.RequestException, ValueError):
+        return None
+
+
 def consultar_todas_lojas_jogo(
     session: requests.Session,
     nome_jogo: str,
@@ -1591,6 +1713,15 @@ def consultar_todas_lojas_jogo(
                     res.outras_lojas = outra_sp
             except Exception as exc:
                 print(f"[{nome_jogo}] Aviso SerpApi: {exc}")
+
+        # Fallback: leilão finalizado na Ludopedia (Lance Vencedor) quando ainda sem preço
+        if SERPAPI_KEY and res.menor_oferta() is None:
+            try:
+                leilao_fin = consultar_ludopedia_leilao_finalizado(session, nome_jogo)
+                if leilao_fin is not None:
+                    res.outras_lojas = leilao_fin
+            except Exception as exc:
+                print(f"[{nome_jogo}] Aviso Leilão Finalizado Ludopedia: {exc}")
 
         # Último recurso: preço manual cadastrado em monitor_lojas/precos_manuais.py
         if res.menor_oferta() is None:
