@@ -1863,8 +1863,12 @@ class TestCaixasPremiadas(unittest.TestCase):
         }
         resumo = {"caixas_premiadas": [caixa_combo_only], "linhas": []}
 
-        # Painel HTML exibe badge VALE NO COMBO, gráfico extra, link e contabiliza sem preço extra
+        # Painel HTML exibe cards da caixa individual + badge VALE NO COMBO, gráfico extra, link e sem preço extra
         html_out = painel_html.montar_painel_html(resumo)
+        self.assertIn("class='caixa-stats-grid'", html_out)
+        self.assertIn("<span class='lbl'>Média</span>", html_out)
+        self.assertIn("<span class='lbl'>Chance &gt; pago</span>", html_out)
+        self.assertIn("<span class='lbl'>Piso</span>", html_out)
         self.assertIn("VALE NO COMBO (2x)", html_out)
         self.assertIn("1 VALE NO COMBO", html_out)
         self.assertIn("Combo 2x &rarr; +1 Caixa Extra", html_out)

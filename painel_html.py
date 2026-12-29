@@ -388,20 +388,40 @@ def _render_caixas_body(caixas: list[dict]) -> str:
             if url_cx
             else _esc(c.get("caixa"))
         )
-        media_str = _fmt_brl(c.get("media_brl")) if c.get("media_brl") is not None else "—"
-        preco_str = _fmt_brl(c.get("preco_caixa_brl"))
+        preco_num = float(c.get("preco_caixa_brl") or 0)
+        media_val = c.get("media_brl")
+        media_str = _fmt_brl(media_val) if media_val is not None else "—"
+        preco_str = _fmt_brl(preco_num)
+        if media_val is not None and preco_num > 0:
+            ganho_ind_pct = ((float(media_val) / preco_num) - 1.0) * 100.0
+            sinal_ind = "+" if ganho_ind_pct >= 0 else ""
+            media_sub = f"vs {preco_str} ({sinal_ind}{_fmt_num_ptbr(ganho_ind_pct, 1)}%)"
+        else:
+            media_sub = f"Caixa: {preco_str}"
+
         chance = c.get("chance_acima_preco_pct")
-        chance_html = (
-            f"<div class='meta-teal'>Chance &gt; pago: <strong>{_fmt_num_ptbr(float(chance), 1)}%</strong> "
-            f"({_esc(c.get('jogos_acima_preco', 0))}/{_esc(c.get('jogos_base_calculo', 0))})</div>"
-            if chance is not None
-            else ""
-        )
+        chance_val_str = f"{_fmt_num_ptbr(float(chance), 1)}%" if chance is not None else "—"
+        jogos_det_ind = c.get("jogos_detalhe") or []
+        base_calc_ind = int(c.get("jogos_base_calculo") or len(jogos_det_ind) or 0)
+        if chance is not None and base_calc_ind > 0:
+            chance_sub = f"{c.get('jogos_acima_preco', 0)}/{base_calc_ind} jogos"
+            if jogos_det_ind and preco_num > 0:
+                qtd_abaixo_50 = sum(
+                    1
+                    for j in jogos_det_ind
+                    if j.get("abaixo_metade")
+                    or float(j.get("preco_brl") or 0) < (preco_num * 0.5)
+                )
+                pct_abaixo_50 = (qtd_abaixo_50 / len(jogos_det_ind)) * 100.0
+                chance_sub += f" · P(< 50%): {_fmt_num_ptbr(pct_abaixo_50, 1)}%"
+        else:
+            chance_sub = "—"
+
         sem_preco_por_chave = {
             chave_canonica_jogo(str(j.get("jogo") or "")): _eh_sem_preco_online(
                 j.get("loja"), j.get("preco_brl"), bool(j.get("sem_preco"))
             )
-            for j in (c.get("jogos_detalhe") or [])
+            for j in jogos_det_ind
         }
         menor_nome = _rotulo_jogo(
             c.get("menor_jogo"),
@@ -417,9 +437,19 @@ def _render_caixas_body(caixas: list[dict]) -> str:
                 (c.get("maior_preco_brl") or 0) <= 0,
             ),
         )
+        menor_val = c.get("menor_preco_brl")
+        piso_val_str = _fmt_brl(menor_val) if menor_val is not None else "—"
+        if menor_val is not None and preco_num > 0:
+            piso_ind_pct = (float(menor_val) / preco_num) * 100.0
+            piso_sub = f"{_fmt_num_ptbr(piso_ind_pct, 1)}% do custo"
+            if menor_nome:
+                piso_sub += f" · {menor_nome}"
+        else:
+            piso_sub = menor_nome or "—"
+
         menor_str = (
-            f"{menor_nome}: {_fmt_brl(c.get('menor_preco_brl'))}"
-            if c.get("menor_preco_brl") is not None
+            f"{menor_nome}: {_fmt_brl(menor_val)}"
+            if menor_val is not None
             else "—"
         )
         maior_str = (
@@ -447,6 +477,26 @@ def _render_caixas_body(caixas: list[dict]) -> str:
                 f"{''.join(linhas_g)}</div>"
             )
 
+        stats_ind_html = (
+            "<div class='caixa-stats-grid'>"
+            "<div class='caixa-stat'>"
+            "<span class='lbl'>Média</span>"
+            f"<strong>{_esc(media_str)}</strong>"
+            f"<div class='sub'>{_esc(media_sub)}</div>"
+            "</div>"
+            "<div class='caixa-stat'>"
+            "<span class='lbl'>Chance &gt; pago</span>"
+            f"<strong class='meta-teal-val'>{_esc(chance_val_str)}</strong>"
+            f"<div class='sub'>{_esc(chance_sub)}</div>"
+            "</div>"
+            "<div class='caixa-stat'>"
+            "<span class='lbl'>Piso</span>"
+            f"<strong>{_esc(piso_val_str)}</strong>"
+            f"<div class='sub'>{_esc(piso_sub)}</div>"
+            "</div>"
+            "</div>"
+        )
+
         blocos.append(
             "<div class='caixa-card'>"
             "<div class='caixa-top'>"
@@ -455,10 +505,9 @@ def _render_caixas_body(caixas: list[dict]) -> str:
             f"<div class='sub'>{_esc(c.get('jogos_com_preco', 0))}/{_esc(c.get('jogos_total', 0))} jogos precificados</div>"
             f"{extras_html}</div>"
             "<div class='caixa-stats'>"
-            f"<div><span class='lbl'>Média</span><strong>{_esc(media_str)}</strong></div>"
             f"<div><span class='lbl'>Caixa</span><strong>{_esc(preco_str)}</strong></div>"
-            f"{chance_html}"
             "</div></div>"
+            f"{stats_ind_html}"
             f"<div class='caixa-veredito'><strong>Menor:</strong> {_esc(menor_str)} &bull; "
             f"<strong>Maior:</strong> {_esc(maior_str)}<br>"
             f"<span class='sub'>{_esc(c.get('motivo_veredito', ''))}</span></div>"
@@ -996,6 +1045,19 @@ def montar_painel_html(
     .caixa-title a {{ color: var(--text); }}
     .caixa-stats {{ text-align: right; font-size: 13px; }}
     .caixa-stats .lbl {{ color: var(--muted); margin-right: 6px; font-size: 11px; text-transform: uppercase; }}
+    .caixa-stats-grid {{
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 8px; margin-top: 10px;
+    }}
+    .caixa-stat {{
+      background: rgba(30, 41, 59, .55); border: 1px solid var(--border);
+      border-radius: 8px; padding: 8px 10px;
+    }}
+    .caixa-stat .lbl {{
+      display: block; font-size: 10px; text-transform: uppercase; letter-spacing: .4px;
+      color: var(--muted); font-weight: 700; margin-bottom: 2px;
+    }}
+    .caixa-stat strong {{ font-size: 14px; }}
     .meta-teal {{ color: var(--teal); font-size: 12px; margin-top: 4px; }}
     .caixa-veredito {{ margin-top: 10px; font-size: 13px; padding-top: 10px; border-top: 1px solid var(--border); }}
     .alacarte-box {{
