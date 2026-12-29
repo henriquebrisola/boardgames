@@ -1388,6 +1388,38 @@ class TestCaixasPremiadas(unittest.TestCase):
             self.assertIn("DC Arena", nomes)
             self.assertNotIn("Jogo Colecao Ignorado", nomes)
 
+    def test_caixa_converte_premio_em_nerdoletas_para_reais(self):
+        self.assertEqual(nerdolada_caixas.parse_premio_nerdoletas("100 Nerdoletas"), 100.0)
+        self.assertEqual(nerdolada_caixas.parse_premio_nerdoletas("300 NL"), 300.0)
+        self.assertIsNone(nerdolada_caixas.parse_premio_nerdoletas("Everdell Duo"))
+
+        caixa = nerdolada_caixas.CaixaPremiada(
+            nome="Luthier",
+            slug="custom-luthier",
+            url="https://www.nerdolada.com.br/caixas-premiadas/custom-luthier",
+            preco_brl=300.0,
+            jogos=["Luthier", "300 Nerdoletas"],
+        )
+        precos_map = {
+            "luthier": {"jogo": "Luthier", "preco": 570.0, "loja": "Ludopedia", "url": "https://ex/luthier"},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            res = nerdolada_caixas.avaliar_caixas_premiadas(
+                [caixa],
+                precos_map=precos_map,
+                consultar_faltantes=False,
+                caminho_csv=Path(tmp) / "c.csv",
+                caminho_resumo_csv=Path(tmp) / "r.csv",
+                brl_por_nerdoleta=0.31,
+            )
+        self.assertEqual(res[0]["jogos_com_preco"], 2)
+        self.assertEqual(res[0]["jogos_sem_preco"], [])
+        precos = {j["jogo"]: j["preco_brl"] for j in res[0]["jogos_detalhe"]}
+        self.assertAlmostEqual(precos["300 Nerdoletas"], 93.0, places=2)
+        self.assertAlmostEqual(res[0]["media_brl"], (570.0 + 93.0) / 2.0, places=2)
+        self.assertEqual(res[0]["menor_jogo"], "300 Nerdoletas")
+        self.assertFalse(res[0]["vale_a_pena"])  # 93 < 150 (50% de R$ 300)
+
     def test_alacarte_escolhe_jogos_mais_valiosos_por_grupo(self):
         html_al = """
         <html><body>

@@ -121,6 +121,78 @@ def _fmt_brl_ptbr(valor: Optional[float]) -> str:
     return f"R$ {s}"
 
 
+_PADRAO_PREMIO_NERDOLETAS = re.compile(
+    r"^\s*(\d+(?:[.,]\d+)?)\s*(?:nerdoletas?|nl)\b",
+    re.IGNORECASE,
+)
+
+
+def parse_premio_nerdoletas(nome_item: str) -> Optional[float]:
+    """
+    Identifica prêmios em Nerdoletas (ex.: '100 Nerdoletas', '300 NL')
+    e retorna a quantidade numérica de Nerdoletas, ou None se for um jogo normal.
+    """
+    texto = (nome_item or "").strip()
+    if not texto:
+        return None
+    m = _PADRAO_PREMIO_NERDOLETAS.match(texto)
+    if not m:
+        return None
+    raw = m.group(1)
+    if "." in raw and "," in raw:
+        raw = raw.replace(".", "").replace(",", ".")
+    elif "," in raw:
+        raw = raw.replace(",", ".")
+    try:
+        qtd = float(raw)
+        return qtd if qtd > 0 else None
+    except ValueError:
+        return None
+
+
+def _resolver_taxa_brl_por_nl(
+    brl_por_nerdoleta: Optional[float],
+    precos_map: dict[str, dict],
+) -> Optional[float]:
+    """
+    Retorna a cotação R$/NL explícita ou calcula a mediana de mercado usando
+    monitor_nerdopedia/saida/nerdolada_jogos_leiloes.csv + precos_map.
+    """
+    if brl_por_nerdoleta is not None and brl_por_nerdoleta > 0:
+        return float(brl_por_nerdoleta)
+
+    caminho_leiloes = (
+        BASE_DIR.parent
+        / "monitor_nerdopedia"
+        / "saida"
+        / "nerdolada_jogos_leiloes.csv"
+    )
+    if not caminho_leiloes.exists() or not precos_map:
+        return None
+
+    taxas: list[float] = []
+    try:
+        with caminho_leiloes.open("r", encoding="utf-8", newline="") as f:
+            for row in csv.DictReader(f):
+                nome = (row.get("jogo") or "").strip()
+                nl_str = (row.get("media_leilao_nl") or "").strip()
+                if not nome or not nl_str:
+                    continue
+                try:
+                    nl_val = float(nl_str)
+                except ValueError:
+                    continue
+                if nl_val <= 0:
+                    continue
+                info = precos_map.get(normalizar_chave(nome))
+                if info and info.get("preco", 0) > 0:
+                    taxas.append(float(info["preco"]) / nl_val)
+    except Exception:
+        return None
+
+    return statistics.median(taxas) if taxas else None
+
+
 def _detectar_jogo_extra(texto: str) -> bool:
     """
     Identifica se há premiação garantida de jogo/caixa extra.
@@ -476,13 +548,17 @@ def avaliar_caixas_premiadas(
     session: Optional[requests.Session] = None,
     caminho_csv: Path = CAMINHO_CAIXAS_CSV,
     caminho_resumo_csv: Path = CAMINHO_CAIXAS_RESUMO_CSV,
+    brl_por_nerdoleta: Optional[float] = None,
 ) -> list[dict]:
     """
     Avalia se cada caixa premiada vale a pena com base no preço real em R$ de cada jogo:
       1) Média de valor de todos os jogos > valor da caixa (chances iguais por padrão);
       2) Menor jogo >= 50% do valor da caixa.
+    Prêmios em Nerdoletas (ex.: '100 Nerdoletas', '300 NL') são convertidos para R$
+    usando a cotação R$/NL de mercado (`brl_por_nerdoleta` ou mediana calculada).
     """
     mapa = dict(precos_map) if precos_map is not None else _carregar_precos_csv(caminho_precos)
+    taxa_nl = _resolver_taxa_brl_por_nl(brl_por_nerdoleta, mapa)
     cache_anterior = _carregar_cache_caixas_csv(caminho_csv)
     sess = session or requests.Session()
     resultados: list[dict] = []
@@ -494,38 +570,50 @@ def avaliar_caixas_premiadas(
         sem_preco: list[str] = []
 
         for nome_jogo in caixa.jogos:
-            chave = normalizar_chave(nome_jogo)
-            info = mapa.get(chave)
-
-            if info is None and consultar_faltantes:
-                info = _consultar_preco_com_retry(sess, nome_jogo)
-                if info is not None:
-                    mapa[chave] = info
-
-            if info is None:
-                fallback = cache_anterior.get(chave)
-                if fallback is not None:
-                    info = fallback
-                    mapa[chave] = info
-                    print(
-                        f"[CAIXAS] Fallback: reaproveitando último preço salvo de "
-                        f"'{nome_jogo}' ({_fmt_brl_ptbr(info['preco'])} - {info['loja']})."
-                    )
-
-            if info is None:
-                manual = obter_preco_manual(nome_jogo)
-                if manual is not None:
+            qtd_nl = parse_premio_nerdoletas(nome_jogo)
+            if qtd_nl is not None:
+                if taxa_nl is not None and taxa_nl > 0:
                     info = {
                         "jogo": nome_jogo,
-                        "preco": manual["preco"],
-                        "loja": manual["loja"],
-                        "url": manual["url"],
+                        "preco": round(qtd_nl * taxa_nl, 2),
+                        "loja": f"Conversão NL ({_fmt_brl_ptbr(taxa_nl)}/NL)",
+                        "url": caixa.url,
                     }
-                    mapa[chave] = info
-                    print(
-                        f"[CAIXAS] Fallback manual: usando preço cadastrado para "
-                        f"'{nome_jogo}' ({_fmt_brl_ptbr(info['preco'])})."
-                    )
+                else:
+                    info = None
+            else:
+                chave = normalizar_chave(nome_jogo)
+                info = mapa.get(chave)
+
+                if info is None and consultar_faltantes:
+                    info = _consultar_preco_com_retry(sess, nome_jogo)
+                    if info is not None:
+                        mapa[chave] = info
+
+                if info is None:
+                    fallback = cache_anterior.get(chave)
+                    if fallback is not None:
+                        info = fallback
+                        mapa[chave] = info
+                        print(
+                            f"[CAIXAS] Fallback: reaproveitando último preço salvo de "
+                            f"'{nome_jogo}' ({_fmt_brl_ptbr(info['preco'])} - {info['loja']})."
+                        )
+
+                if info is None:
+                    manual = obter_preco_manual(nome_jogo)
+                    if manual is not None:
+                        info = {
+                            "jogo": nome_jogo,
+                            "preco": manual["preco"],
+                            "loja": manual["loja"],
+                            "url": manual["url"],
+                        }
+                        mapa[chave] = info
+                        print(
+                            f"[CAIXAS] Fallback manual: usando preço cadastrado para "
+                            f"'{nome_jogo}' ({_fmt_brl_ptbr(info['preco'])})."
+                        )
 
             if info is not None:
                 abaixo_metade = info["preco"] < (caixa.preco_brl / 2.0)
@@ -777,6 +865,7 @@ def imprimir_resumo_caixas(resultados: list[dict]) -> None:
 def executar_analise_caixas(
     consultar_faltantes: bool = True,
     caminho_precos: Path = CAMINHO_PRECOS_CSV,
+    brl_por_nerdoleta: Optional[float] = None,
 ) -> list[dict]:
     sess = requests.Session()
     caixas = coletar_caixas_premiadas(session=sess)
@@ -785,6 +874,7 @@ def executar_analise_caixas(
         caminho_precos=caminho_precos,
         consultar_faltantes=consultar_faltantes,
         session=sess,
+        brl_por_nerdoleta=brl_por_nerdoleta,
     )
     return resultados
 

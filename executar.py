@@ -21,6 +21,7 @@ from monitor_caixas.nerdolada_caixas import (
     coletar_caixas_premiadas,
     executar_analise_caixas,
     imprimir_resumo_caixas,
+    parse_premio_nerdoletas,
 )
 from monitor_leiloes.nerdolada_leiloes import executar_coleta_leiloes
 from monitor_lojas.config import (
@@ -134,7 +135,12 @@ def executar_tudo(
             t0 = time.perf_counter()
             try:
                 cx = coletar_caixas_premiadas()
-                nomes = [j for c in cx for j in c.jogos]
+                nomes = [
+                    j
+                    for c in cx
+                    for j in c.jogos
+                    if parse_premio_nerdoletas(j) is None
+                ]
                 return cx, nomes, round(time.perf_counter() - t0, 3)
             except Exception as exc:
                 print(f"[AVISO] Falha ao coletar caixas premiadas: {exc}")
@@ -240,12 +246,18 @@ def executar_tudo(
     if not sem_caixas:
         t0 = time.perf_counter()
         try:
+            taxa_nl = resumo.get("mediana_brl_nl")
             if caixas_coletadas is not None:
                 caixas = avaliar_caixas_premiadas(
-                    caixas_coletadas, consultar_faltantes=False
+                    caixas_coletadas,
+                    consultar_faltantes=False,
+                    brl_por_nerdoleta=taxa_nl,
                 )
             else:
-                caixas = executar_analise_caixas(consultar_faltantes=False)
+                caixas = executar_analise_caixas(
+                    consultar_faltantes=False,
+                    brl_por_nerdoleta=taxa_nl,
+                )
             resumo["caixas_premiadas"] = caixas
             imprimir_resumo_caixas(caixas)
         except Exception as exc:
