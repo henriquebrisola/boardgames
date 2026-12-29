@@ -1876,9 +1876,23 @@ class TestCaixasPremiadas(unittest.TestCase):
         # Análise IA (prompt + heurística) inclui métricas do combo
         ctx = analise_ia._montar_contexto_prompt(resumo)
         self.assertIn("Combo 2x (+1 Caixa Extra) [COMBO VALE A PENA]", ctx)
+        self.assertIn("+70.0%", ctx)
         self.assertIn("P(>pago)=87.5%", ctx)
         pontos_h = analise_ia.gerar_analise_heuristica(resumo)
         self.assertTrue(any("Combo 2x" in p and "Especial de 200" in p for p in pontos_h))
+
+        # Quando o combo reprova apenas pelo piso absoluto (< 50%), o contexto sinaliza explicitamente
+        caixa_piso_only = dict(
+            caixa_combo_only,
+            caixa_extra=dict(
+                caixa_combo_only["caixa_extra"],
+                combo_criterio_media_ok=True,
+                combo_criterio_minimo_ok=False,
+                combo_vale_a_pena=False,
+            ),
+        )
+        ctx_piso = analise_ia._montar_contexto_prompt({"caixas_premiadas": [caixa_piso_only]})
+        self.assertIn("COMBO REPROVADO APENAS PELO PISO < 50%", ctx_piso)
 
         # Outliers: emite CAIXA (COMBO 2x) quando avulsa não passa mas combo é outlier
         outliers = alerta_outliers.detectar_outliers(resumo)

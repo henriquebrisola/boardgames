@@ -85,7 +85,19 @@ def _montar_contexto_prompt(resumo: dict) -> str:
                 linhas.append(f"  Melhor seleção À La Carte: {' | '.join(partes_sel)}")
             ex = c.get("caixa_extra")
             if isinstance(ex, dict):
-                st_ex = "COMBO VALE A PENA" if ex.get("combo_vale_a_pena") else "COMBO NÃO VALE"
+                if ex.get("combo_vale_a_pena"):
+                    st_ex = "COMBO VALE A PENA"
+                elif ex.get("combo_criterio_media_ok") and not ex.get("combo_criterio_minimo_ok"):
+                    st_ex = "COMBO REPROVADO APENAS PELO PISO < 50%"
+                else:
+                    st_ex = "COMBO NÃO VALE"
+                custo_ex = float(ex.get("combo_custo_brl") or 0)
+                media_tot_ex = float(ex.get("combo_media_total_brl") or 0)
+                ganho_ex_txt = (
+                    f" ({((media_tot_ex / custo_ex) - 1.0) * 100.0:+.1f}%)"
+                    if custo_ex > 0 and media_tot_ex > 0
+                    else ""
+                )
                 ch_ex = ex.get("combo_chance_acima_custo_pct")
                 ch_ex_txt = f", P(>pago)={float(ch_ex):.1f}%" if ch_ex is not None else ""
                 risco_ex = ex.get("combo_chance_abaixo_metade_pct")
@@ -103,7 +115,7 @@ def _montar_contexto_prompt(resumo: dict) -> str:
                 linhas.append(
                     f"  Combo {ex.get('qtd_compra')}x (+{ex.get('qtd_ganha', 1)} Caixa Extra) [{st_ex}]: "
                     f"custo={_fmt_brl(ex.get('combo_custo_brl'))}, "
-                    f"média_total={_fmt_brl(ex.get('combo_media_total_brl'))} "
+                    f"média_total={_fmt_brl(ex.get('combo_media_total_brl'))}{ganho_ex_txt} "
                     f"({_fmt_brl(ex.get('combo_media_por_caixa_brl'))}/caixa), "
                     f"piso_absoluto={_fmt_brl(ex.get('combo_piso_total_brl'))}"
                     f"{ch_ex_txt}{risco_ex_txt} | Extra: {pool_txt}"
@@ -316,6 +328,12 @@ def gerar_analise_ia(
             "Você é um analista especialista em mercado brasileiro de jogos de tabuleiro (board games).\n"
             "IMPORTANTE sobre Nerdoletas (NL): quanto MAIOR o valor em R$/NL (acima da mediana de referência), "
             "MAIS VANTAJOSO é comprar/trocar com Nerdoletas, pois cada NL rende mais reais.\n"
+            "IMPORTANTE sobre Caixas Premiadas e combos com Caixa Extra: o status 'NÃO VALE' ou "
+            "'REPROVADO APENAS PELO PISO < 50%' pode ocorrer unicamente pela trava rígida de pior caso teórico "
+            "(menor jogo ou piso absoluto < 50% do custo), mesmo quando o retorno esperado é muito superior ao "
+            "valor pago, P(>pago) é alta e P(<50%) é muito baixa. Nunca classifique um combo com retorno esperado "
+            "muito positivo e alta P(>pago) como 'baixo retorno' ou 'risco elevado': diferencie explicitamente "
+            "o retorno esperado e as probabilidades da reprovação pela trava do piso mínimo.\n"
             "Com base exclusivamente nos dados abaixo do monitoramento de hoje, escreva de 3 a 5 tópicos curtos "
             "e objetivos em português do Brasil (uma linha por tópico, começando com '- ', sem negrito/markdown) "
             "destacando: (1) veredito prático sobre Caixas Premiadas (considerando média vs mediana, risco, À La Carte e cenário de combo com Caixa Extra se houver), "
