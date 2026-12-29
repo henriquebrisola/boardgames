@@ -83,6 +83,31 @@ def _montar_contexto_prompt(resumo: dict) -> str:
                     )
                     partes_sel.append(f"{grp['grupo']}({grp['max_escolhas']}): {nomes_g}")
                 linhas.append(f"  Melhor seleção À La Carte: {' | '.join(partes_sel)}")
+            ex = c.get("caixa_extra")
+            if isinstance(ex, dict):
+                st_ex = "COMBO VALE A PENA" if ex.get("combo_vale_a_pena") else "COMBO NÃO VALE"
+                ch_ex = ex.get("combo_chance_acima_custo_pct")
+                ch_ex_txt = f", P(>pago)={float(ch_ex):.1f}%" if ch_ex is not None else ""
+                risco_ex = ex.get("combo_chance_abaixo_metade_pct")
+                risco_ex_txt = f", P(<50%)={float(risco_ex):.2f}%" if risco_ex is not None else ""
+                pool_txt = (
+                    "mesmo catálogo da principal"
+                    if ex.get("mesmo_pool")
+                    else (
+                        f"{ex.get('jogos_com_preco', 0)}/{ex.get('jogos_total', 0)} precificados, "
+                        f"média extra={_fmt_brl(ex.get('media_brl'))}, "
+                        f"menor={ex.get('menor_jogo')} ({_fmt_brl(ex.get('menor_preco_brl'))}), "
+                        f"maior={ex.get('maior_jogo')} ({_fmt_brl(ex.get('maior_preco_brl'))})"
+                    )
+                )
+                linhas.append(
+                    f"  Combo {ex.get('qtd_compra')}x (+{ex.get('qtd_ganha', 1)} Caixa Extra) [{st_ex}]: "
+                    f"custo={_fmt_brl(ex.get('combo_custo_brl'))}, "
+                    f"média_total={_fmt_brl(ex.get('combo_media_total_brl'))} "
+                    f"({_fmt_brl(ex.get('combo_media_por_caixa_brl'))}/caixa), "
+                    f"piso_absoluto={_fmt_brl(ex.get('combo_piso_total_brl'))}"
+                    f"{ch_ex_txt}{risco_ex_txt} | Extra: {pool_txt}"
+                )
 
     # 2) Referência de Nerdoletas + Alertas em NL
     ref_nl = resumo.get("mediana_brl_nl")
@@ -156,6 +181,11 @@ def gerar_analise_heuristica(resumo: dict) -> list[str]:
 
     caixas = resumo.get("caixas_premiadas") or []
     caixas_boas = [c for c in caixas if c.get("vale_a_pena")]
+    caixas_combo_boas = [
+        c
+        for c in caixas
+        if isinstance(c.get("caixa_extra"), dict) and c["caixa_extra"].get("combo_vale_a_pena")
+    ]
     if caixas_boas:
         melhor = max(
             caixas_boas,
@@ -166,15 +196,54 @@ def gerar_analise_heuristica(resumo: dict) -> list[str]:
         ganho = media - preco
         chance = melhor.get("chance_acima_preco_pct")
         chance_txt = f" e {chance:.1f}% de chance de sair acima do valor pago" if chance is not None else ""
+        ex_m = melhor.get("caixa_extra")
+        extra_txt = ""
+        if isinstance(ex_m, dict) and ex_m.get("combo_vale_a_pena"):
+            extra_txt = (
+                f" Comprando {ex_m['qtd_compra']}x (+{ex_m.get('qtd_ganha', 1)} Caixa Extra), "
+                f"a média sobe para {_fmt_brl(ex_m.get('combo_media_por_caixa_brl'))}/caixa."
+            )
         pontos.append(
             f"Caixas Premiadas: {melhor.get('caixa')} está favorável "
             f"(valor esperado {_fmt_brl(media)} vs {_fmt_brl(preco)}, ganho médio de {_fmt_brl(ganho)}{chance_txt}; "
-            f"piso em {melhor.get('menor_jogo')} por {_fmt_brl(melhor.get('menor_preco_brl'))})."
+            f"piso em {melhor.get('menor_jogo')} por {_fmt_brl(melhor.get('menor_preco_brl'))}).{extra_txt}"
+        )
+    elif caixas_combo_boas:
+        melhor_c = max(
+            caixas_combo_boas,
+            key=lambda c: float((c["caixa_extra"].get("combo_diferenca_media_brl") or 0.0)),
+        )
+        ex_c = melhor_c["caixa_extra"]
+        ch_c = ex_c.get("combo_chance_acima_custo_pct")
+        ch_c_txt = f" e {float(ch_c):.1f}% de chance de lucro" if ch_c is not None else ""
+        pontos.append(
+            f"Caixas Premiadas (Combo {ex_c['qtd_compra']}x): {melhor_c.get('caixa')} vale a pena no combo "
+            f"(custo {_fmt_brl(ex_c.get('combo_custo_brl'))}, retorno esperado {_fmt_brl(ex_c.get('combo_media_total_brl'))} "
+            f"ou {_fmt_brl(ex_c.get('combo_media_por_caixa_brl'))}/caixa{ch_c_txt}; "
+            f"piso absoluto {_fmt_brl(ex_c.get('combo_piso_total_brl'))})."
         )
     elif caixas:
-        pontos.append(
-            "Caixas Premiadas: nenhuma caixa ativa passou hoje nos critérios de retorno médio e piso mínimo de 50%."
-        )
+        combos_com_extra = [
+            c for c in caixas if isinstance(c.get("caixa_extra"), dict)
+        ]
+        if combos_com_extra:
+            melhor_ex = max(
+                combos_com_extra,
+                key=lambda c: float(c["caixa_extra"].get("combo_chance_acima_custo_pct") or 0.0),
+            )
+            ex_d = melhor_ex["caixa_extra"]
+            ch_d = ex_d.get("combo_chance_acima_custo_pct")
+            ch_d_txt = f" ({float(ch_d):.1f}% de chance de lucro)" if ch_d is not None else ""
+            pontos.append(
+                f"Caixas Premiadas: nenhuma caixa passou hoje na trava de piso mínimo de 50% (nem avulsa nem no combo), "
+                f"embora {melhor_ex.get('caixa')} no combo {ex_d['qtd_compra']}x (+{ex_d.get('qtd_ganha', 1)} extra) "
+                f"tenha retorno esperado de {_fmt_brl(ex_d.get('combo_media_total_brl'))} "
+                f"para {_fmt_brl(ex_d.get('combo_custo_brl'))}{ch_d_txt}."
+            )
+        else:
+            pontos.append(
+                "Caixas Premiadas: nenhuma caixa ativa passou hoje nos critérios de retorno médio e piso mínimo de 50%."
+            )
 
     alertas_nl = resumo.get("alertas_nerdoletas") or []
     if alertas_nl:
@@ -249,7 +318,7 @@ def gerar_analise_ia(
             "MAIS VANTAJOSO é comprar/trocar com Nerdoletas, pois cada NL rende mais reais.\n"
             "Com base exclusivamente nos dados abaixo do monitoramento de hoje, escreva de 3 a 5 tópicos curtos "
             "e objetivos em português do Brasil (uma linha por tópico, começando com '- ', sem negrito/markdown) "
-            "destacando: (1) veredito prático sobre Caixas Premiadas (considerando média vs mediana, risco e À La Carte se houver), "
+            "destacando: (1) veredito prático sobre Caixas Premiadas (considerando média vs mediana, risco, À La Carte e cenário de combo com Caixa Extra se houver), "
             "(2) melhores oportunidades em Nerdoletas/leilões, "
             "(3) destaques da Lista de Desejos (indicando se vale pagar em NL ou R$) e maiores descontos reais em R$/outliers, "
             "e (4) uma recomendação final de ação.\n\n"

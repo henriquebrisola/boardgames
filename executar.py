@@ -135,12 +135,14 @@ def executar_tudo(
             t0 = time.perf_counter()
             try:
                 cx = coletar_caixas_premiadas()
-                nomes = [
-                    j
-                    for c in cx
-                    for j in c.jogos
-                    if parse_premio_nerdoletas(j) is None
-                ]
+                nomes = list(
+                    dict.fromkeys(
+                        j
+                        for c in cx
+                        for j in (*c.jogos, *c.jogos_caixa_extra)
+                        if parse_premio_nerdoletas(j) is None
+                    )
+                )
                 return cx, nomes, round(time.perf_counter() - t0, 3)
             except Exception as exc:
                 print(f"[AVISO] Falha ao coletar caixas premiadas: {exc}")

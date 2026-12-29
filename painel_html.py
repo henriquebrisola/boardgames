@@ -122,25 +122,34 @@ def _coletar_sem_preco(
             sem_preco.setdefault(chave, nome)
 
     for c in caixas:
-        for j in c.get("jogos_detalhe") or []:
-            nome = str(j.get("jogo") or "").strip()
-            if not nome:
-                continue
-            chave = chave_canonica_jogo(nome)
-            todos.setdefault(chave, nome)
-            if j.get("sem_preco") or float(j.get("preco_brl") or 0) <= 0:
-                if chave not in tem_preco:
-                    sem_preco.setdefault(chave, nome)
-            else:
-                tem_preco.add(chave)
-                sem_preco.pop(chave, None)
-        for nome_sp in c.get("jogos_sem_preco") or []:
-            nome = str(nome_sp or "").strip()
-            if nome:
+        grupos_detalhe = [c.get("jogos_detalhe") or []]
+        grupos_sem_preco = [c.get("jogos_sem_preco") or []]
+        ex = c.get("caixa_extra")
+        if isinstance(ex, dict) and not ex.get("mesmo_pool"):
+            grupos_detalhe.append(ex.get("jogos_detalhe") or [])
+            grupos_sem_preco.append(ex.get("jogos_sem_preco") or [])
+
+        for lista_det in grupos_detalhe:
+            for j in lista_det:
+                nome = str(j.get("jogo") or "").strip()
+                if not nome:
+                    continue
                 chave = chave_canonica_jogo(nome)
                 todos.setdefault(chave, nome)
-                if chave not in tem_preco:
-                    sem_preco.setdefault(chave, nome)
+                if j.get("sem_preco") or float(j.get("preco_brl") or 0) <= 0:
+                    if chave not in tem_preco:
+                        sem_preco.setdefault(chave, nome)
+                else:
+                    tem_preco.add(chave)
+                    sem_preco.pop(chave, None)
+        for lista_sp in grupos_sem_preco:
+            for nome_sp in lista_sp:
+                nome = str(nome_sp or "").strip()
+                if nome:
+                    chave = chave_canonica_jogo(nome)
+                    todos.setdefault(chave, nome)
+                    if chave not in tem_preco:
+                        sem_preco.setdefault(chave, nome)
 
     for d in desejos_avaliados or []:
         nome = str(d.get("jogo") or "").strip()
@@ -181,25 +190,30 @@ def _rotulo_jogo(nome: object, sem_preco_online: bool) -> str:
     return f"{texto}*" if (texto and sem_preco_online) else texto
 
 
-def _render_grafico_caixa(c: dict) -> str:
+def _render_grafico_itens(
+    jogos_det_raw: list[dict],
+    preco_ref: float,
+    media_val: Optional[float],
+    titulo_header: str,
+    rotulo_ref: str = "Caixa",
+) -> str:
     jogos_det = sorted(
-        c.get("jogos_detalhe") or [],
+        jogos_det_raw or [],
         key=lambda j: -float(j.get("preco_brl") or 0),
     )
     if not jogos_det:
         return ""
 
-    preco_cx = float(c.get("preco_caixa_brl") or 0)
     max_p = max(float(j.get("preco_brl") or 0) for j in jogos_det) or 1.0
-    media_txt = _fmt_brl(c.get("media_brl")) if c.get("media_brl") is not None else "—"
+    media_txt = _fmt_brl(media_val) if media_val is not None else "—"
 
     linhas: list[str] = []
     for j in jogos_det:
         p = float(j.get("preco_brl") or 0)
         pct = max(4, min(100, int(round((p / max_p) * 100))))
-        if p >= preco_cx:
+        if p >= preco_ref:
             cls = "bar-green"
-        elif p < preco_cx * 0.5:
+        elif p < preco_ref * 0.5:
             cls = "bar-red"
         else:
             cls = "bar-amber"
@@ -224,8 +238,8 @@ def _render_grafico_caixa(c: dict) -> str:
     return (
         "<div class='chart-box'>"
         "<div class='chart-header'>"
-        f"<span><strong>Distribuição de preços ({len(jogos_det)} jogos)</strong> · "
-        f"Caixa: <strong>{_esc(_fmt_brl(preco_cx))}</strong> · "
+        f"<span><strong>{_esc(titulo_header)} ({len(jogos_det)} jogos)</strong> · "
+        f"{_esc(rotulo_ref)}: <strong>{_esc(_fmt_brl(preco_ref))}</strong> · "
         f"Média: <strong>{_esc(media_txt)}</strong></span>"
         "<span class='chart-legend'>"
         "<i class='dot green'></i> &ge; caixa "
@@ -237,6 +251,121 @@ def _render_grafico_caixa(c: dict) -> str:
     )
 
 
+def _render_grafico_caixa(c: dict) -> str:
+    return _render_grafico_itens(
+        c.get("jogos_detalhe") or [],
+        preco_ref=float(c.get("preco_caixa_brl") or 0),
+        media_val=c.get("media_brl"),
+        titulo_header="Distribuição de preços",
+    )
+
+
+def _render_caixa_extra_bloco(c: dict) -> str:
+    ex = c.get("caixa_extra")
+    if not isinstance(ex, dict):
+        return ""
+
+    qtd_c = int(ex.get("qtd_compra") or 0)
+    qtd_g = int(ex.get("qtd_ganha") or 1)
+    if qtd_c <= 0:
+        return ""
+
+    preco_cx = float(c.get("preco_caixa_brl") or 0)
+    custo = float(ex.get("combo_custo_brl") or 0)
+    media_tot = float(ex.get("combo_media_total_brl") or 0)
+    media_un = float(ex.get("combo_media_por_caixa_brl") or 0)
+    piso_tot = float(ex.get("combo_piso_total_brl") or 0)
+    ganho_pct = ((media_tot / custo) - 1.0) * 100.0 if custo > 0 else 0.0
+    piso_pct = (piso_tot / custo) * 100.0 if custo > 0 else 0.0
+    ch_lucro = ex.get("combo_chance_acima_custo_pct")
+    ch_risco = ex.get("combo_chance_abaixo_metade_pct")
+
+    st_badge = (
+        _badge("VALE NO COMBO", "b-teal")
+        if ex.get("combo_vale_a_pena")
+        else _badge("NÃO VALE NO COMBO", "b-red")
+    )
+    lucro_str = f"{_fmt_num_ptbr(float(ch_lucro), 1)}%" if ch_lucro is not None else "—"
+    risco_str = f"{_fmt_num_ptbr(float(ch_risco), 2)}%" if ch_risco is not None else "—"
+    sinal_ganho = "+" if ganho_pct >= 0 else ""
+
+    if ex.get("mesmo_pool"):
+        detalhe_pool_html = (
+            "<div class='sub' style='margin-top:8px;'>"
+            "A Caixa Extra sorteia do mesmo catálogo da caixa principal."
+            "</div>"
+        )
+    else:
+        sem_preco_ex = {
+            chave_canonica_jogo(str(j.get("jogo") or "")): _eh_sem_preco_online(
+                j.get("loja"), j.get("preco_brl"), bool(j.get("sem_preco"))
+            )
+            for j in (ex.get("jogos_detalhe") or [])
+        }
+        menor_ex_nome = _rotulo_jogo(
+            ex.get("menor_jogo"),
+            sem_preco_ex.get(
+                chave_canonica_jogo(str(ex.get("menor_jogo") or "")),
+                (ex.get("menor_preco_brl") or 0) <= 0,
+            ),
+        )
+        maior_ex_nome = _rotulo_jogo(
+            ex.get("maior_jogo"),
+            sem_preco_ex.get(
+                chave_canonica_jogo(str(ex.get("maior_jogo") or "")),
+                (ex.get("maior_preco_brl") or 0) <= 0,
+            ),
+        )
+        grafico_ex = _render_grafico_itens(
+            ex.get("jogos_detalhe") or [],
+            preco_ref=preco_cx,
+            media_val=ex.get("media_brl"),
+            titulo_header="Distribuição da Caixa Extra",
+        )
+        detalhe_pool_html = (
+            "<div class='sub' style='margin-top:8px;'>"
+            f"<strong>Caixa Extra ({_esc(ex.get('jogos_com_preco', 0))}/{_esc(ex.get('jogos_total', 0))} precificados):</strong> "
+            f"Média {_esc(_fmt_brl(ex.get('media_brl')))} &bull; "
+            f"Menor: {_esc(menor_ex_nome)} ({_esc(_fmt_brl(ex.get('menor_preco_brl')))}) &bull; "
+            f"Maior: {_esc(maior_ex_nome)} ({_esc(_fmt_brl(ex.get('maior_preco_brl')))})"
+            "</div>"
+            f"{grafico_ex}"
+        )
+
+    return (
+        "<div class='extra-box'>"
+        "<div class='extra-top'>"
+        f"<div class='extra-title'>&#11088; Combo {qtd_c}x &rarr; +{qtd_g} Caixa Extra</div>"
+        f"<div>{st_badge}</div>"
+        "</div>"
+        "<div class='extra-stats-grid'>"
+        "<div class='extra-stat'>"
+        "<span class='lbl'>Custo do combo</span>"
+        f"<strong>{_esc(_fmt_brl(custo))}</strong>"
+        f"<div class='sub'>{qtd_c} &times; {_esc(_fmt_brl(preco_cx))}</div>"
+        "</div>"
+        "<div class='extra-stat'>"
+        "<span class='lbl'>Retorno esperado</span>"
+        f"<strong>{_esc(_fmt_brl(media_tot))}</strong>"
+        f"<div class='sub'>{_esc(_fmt_brl(media_un))}/caixa ({sinal_ganho}{_fmt_num_ptbr(ganho_pct, 1)}%)</div>"
+        "</div>"
+        "<div class='extra-stat'>"
+        "<span class='lbl'>Chance &gt; pago</span>"
+        f"<strong class='meta-teal-val'>{_esc(lucro_str)}</strong>"
+        f"<div class='sub'>P(&lt; 50%): {_esc(risco_str)}</div>"
+        "</div>"
+        "<div class='extra-stat'>"
+        "<span class='lbl'>Piso absoluto</span>"
+        f"<strong>{_esc(_fmt_brl(piso_tot))}</strong>"
+        f"<div class='sub'>{_fmt_num_ptbr(piso_pct, 1)}% do custo</div>"
+        "</div>"
+        "</div>"
+        f"<div class='sub' style='margin-top:8px;'>{_esc(ex.get('combo_motivo_veredito', ''))}</div>"
+        f"{detalhe_pool_html}"
+        "</div>"
+    )
+
+
 def _render_caixas_body(caixas: list[dict]) -> str:
     if not caixas:
         return "<p class='empty'>Nenhuma caixa premiada encontrada hoje.</p>"
@@ -244,6 +373,12 @@ def _render_caixas_body(caixas: list[dict]) -> str:
     blocos: list[str] = []
     for c in caixas:
         status = _badge("VALE A PENA", "b-green") if c.get("vale_a_pena") else _badge("NÃO VALE", "b-red")
+        ex = c.get("caixa_extra")
+        if isinstance(ex, dict) and ex.get("qtd_compra"):
+            if ex.get("combo_vale_a_pena"):
+                status += " " + _badge(f"VALE NO COMBO ({ex['qtd_compra']}x)", "b-teal")
+            else:
+                status += " " + _badge(f"CAIXA EXTRA ({ex['qtd_compra']}x)", "b-purple")
         if c.get("eh_alacarte"):
             status += " " + _badge("À LA CARTE", "b-indigo")
 
@@ -329,6 +464,7 @@ def _render_caixas_body(caixas: list[dict]) -> str:
             f"<span class='sub'>{_esc(c.get('motivo_veredito', ''))}</span></div>"
             f"{alacarte_html}"
             f"{_render_grafico_caixa(c)}"
+            f"{_render_caixa_extra_bloco(c)}"
             "</div>"
         )
     return "".join(blocos)
@@ -631,7 +767,15 @@ def montar_painel_html(
         else "<button type=\"button\" class=\"btn-icon\" id=\"btn-config-token\" title=\"Configurar token de atualização\">&#9881;</button>"
     )
 
-    caixas_boas = sum(1 for c in caixas if c.get("vale_a_pena"))
+    caixas_avulsa_boas = sum(1 for c in caixas if c.get("vale_a_pena"))
+    caixas_combo_only = sum(
+        1
+        for c in caixas
+        if not c.get("vale_a_pena")
+        and isinstance(c.get("caixa_extra"), dict)
+        and c["caixa_extra"].get("combo_vale_a_pena")
+    )
+    caixas_boas = caixas_avulsa_boas + caixas_combo_only
     kpi_ref_brl_nl = _fmt_brl(ref_nl, 2) if ref_nl else "—"
     kpi_ref_nl_brl = f"{_fmt_num_ptbr(1.0 / ref_nl, 2)} NL" if ref_nl else "—"
     fonte_ref = resumo.get("fonte_referencia_nl", "trocas_anunciadas")
@@ -642,11 +786,16 @@ def montar_painel_html(
     )
 
     ia_fonte = str((analise_ia or {}).get("fonte") or "IA")
-    badge_caixas = (
-        _badge(f"{caixas_boas} VALE A PENA", "b-green")
-        if caixas_boas > 0
-        else _badge(f"{len(caixas)} caixa(s)", "b-slate")
-    )
+    if caixas_avulsa_boas > 0 and caixas_combo_only > 0:
+        badge_caixas = _badge(
+            f"{caixas_avulsa_boas} VALE · {caixas_combo_only} COMBO", "b-green"
+        )
+    elif caixas_avulsa_boas > 0:
+        badge_caixas = _badge(f"{caixas_avulsa_boas} VALE A PENA", "b-green")
+    elif caixas_combo_only > 0:
+        badge_caixas = _badge(f"{caixas_combo_only} VALE NO COMBO", "b-teal")
+    else:
+        badge_caixas = _badge(f"{len(caixas)} caixa(s)", "b-slate")
 
     secoes_html = "\n".join(
         [
@@ -724,6 +873,8 @@ def montar_painel_html(
       --red-bg: rgba(239, 68, 68, .15);
       --indigo: #a5b4fc;
       --indigo-bg: rgba(99, 102, 241, .18);
+      --purple: #d8b4fe;
+      --purple-bg: rgba(168, 85, 247, .20);
       --teal: #2dd4bf;
       --teal-bg: rgba(45, 212, 191, .15);
     }}
@@ -816,6 +967,7 @@ def montar_painel_html(
     .b-blue {{ background: var(--blue-bg); color: #93c5fd; }}
     .b-amber {{ background: var(--amber-bg); color: #fcd34d; }}
     .b-indigo {{ background: var(--indigo-bg); color: #c7d2fe; }}
+    .b-purple {{ background: var(--purple-bg); color: #e9d5ff; }}
     .b-teal {{ background: var(--teal-bg); color: #5eead4; }}
     .b-slate {{ background: var(--surface-2); color: var(--muted); }}
     .table-wrap {{ overflow-x: auto; margin-top: 10px; }}
@@ -851,6 +1003,29 @@ def montar_painel_html(
       background: rgba(99, 102, 241, .10); border: 1px solid rgba(99, 102, 241, .28); font-size: 12px;
     }}
     .alacarte-title {{ font-weight: 700; color: var(--indigo); margin-bottom: 4px; }}
+    .extra-box {{
+      margin-top: 12px; padding: 12px 14px; border-radius: 10px;
+      background: rgba(168, 85, 247, .09); border: 1px solid rgba(168, 85, 247, .34); font-size: 12px;
+    }}
+    .extra-top {{
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 8px; margin-bottom: 10px;
+    }}
+    .extra-title {{ font-weight: 700; font-size: 13px; color: var(--purple); }}
+    .extra-stats-grid {{
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+      gap: 8px;
+    }}
+    .extra-stat {{
+      background: rgba(15, 23, 42, .72); border: 1px solid rgba(168, 85, 247, .22);
+      border-radius: 8px; padding: 8px 10px;
+    }}
+    .extra-stat .lbl {{
+      display: block; font-size: 10px; text-transform: uppercase; letter-spacing: .4px;
+      color: var(--muted); font-weight: 700; margin-bottom: 2px;
+    }}
+    .extra-stat strong {{ font-size: 14px; }}
+    .meta-teal-val {{ color: var(--teal); }}
     .chart-box {{ margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }}
     .chart-header {{
       display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px;

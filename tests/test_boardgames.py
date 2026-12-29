@@ -1630,6 +1630,310 @@ class TestCaixasPremiadas(unittest.TestCase):
         self.assertIn("Jogo Desconhecido*", corpo_html)
         self.assertIn("Jogos marcados com asterisco não tiveram preço encontrado nas lojas online", corpo_html)
 
+    def test_parse_detalhe_caixa_com_caixa_extra_e_progresso_logado(self):
+        html_det = """
+        <html><body>
+          <div>
+            <div class="cp-banner-detalhe"><img src="/banner.png"/></div>
+            <div>
+              <div>Especial de 200</div>
+              <div>R$ 200</div>
+              <div>🎟️ 2 Cupons para o Sorteio do Everdell Silverfrost - Semana #12</div>
+              <div style="background:linear-gradient(135deg,#2a1250,#16082b);">
+                <div>⭐ Comprando 2 caixas dessa (pode ser em compras separadas) você ganha uma <b>CAIXA EXTRA</b> especial com estes jogos:</div>
+                <div>
+                  <div><img src="/a.jpg"/><div>Clank!: Catacombs</div></div>
+                  <div><img src="/b.jpg"/><div>Terra do Sol</div></div>
+                  <div><img src="/c.jpg"/><div>Acquire (2023 Edition)</div></div>
+                  <div><img src="/d.jpg"/><div>Got Five!</div></div>
+                  <div><img src="/e.jpg"/><div>Wingspan Pocket</div></div>
+                  <div><img src="/f.jpg"/><div>Emblems</div></div>
+                </div>
+                <div>Você já tem <b>0 de 2</b> caixas pra próxima caixa extra</div>
+              </div>
+              <form action="/caixas-premiadas/carrinho/adicionar" method="POST">
+                <button type="submit">⚡ Comprar agora</button>
+              </form>
+            </div>
+          </div>
+          <div class="cp-card-premio"><div title="Rebirth">Rebirth</div></div>
+          <div class="cp-card-premio"><div title="Patchwork">Patchwork</div></div>
+        </body></html>
+        """
+        det = nerdolada_caixas.parse_detalhe_caixa_html(
+            html_det, url="https://www.nerdolada.com.br/caixas-premiadas/custom-especial-de-200"
+        )
+        self.assertEqual(det["nome"], "Especial de 200")
+        self.assertEqual(det["preco_brl"], 200.0)
+        self.assertTrue(det["tem_jogo_extra"])
+        self.assertEqual(det["caixa_extra_qtd_compra"], 2)
+        self.assertEqual(det["caixa_extra_qtd_ganha"], 1)
+        self.assertFalse(det["caixa_extra_mesmo_pool"])
+        self.assertEqual(
+            det["jogos_caixa_extra"],
+            [
+                "Clank!: Catacombs",
+                "Terra do Sol",
+                "Acquire (2023 Edition)",
+                "Got Five!",
+                "Wingspan Pocket",
+                "Emblems",
+            ],
+        )
+        # Linha de progresso logado não deve entrar como jogo nem poluir bonus_extras
+        self.assertNotIn("0 de 2", det["bonus_extras"])
+
+        # Variação sem lista separada -> caixa extra do mesmo catálogo
+        html_mesmo_pool = """
+        <html><body>
+          <div>
+            <div class="cp-banner-detalhe"></div>
+            <div>
+              <div>Caixa Clássica</div>
+              <div>R$ 150</div>
+              <div>Compre 3 caixas e ganhe 1 caixa extra</div>
+            </div>
+          </div>
+          <div class="cp-card-premio"><div title="Everdell">Everdell</div></div>
+        </body></html>
+        """
+        det_mp = nerdolada_caixas.parse_detalhe_caixa_html(
+            html_mesmo_pool, url="https://www.nerdolada.com.br/caixas-premiadas/classica"
+        )
+        self.assertEqual(det_mp["caixa_extra_qtd_compra"], 3)
+        self.assertEqual(det_mp["caixa_extra_qtd_ganha"], 1)
+        self.assertEqual(det_mp["jogos_caixa_extra"], [])
+        self.assertTrue(det_mp["caixa_extra_mesmo_pool"])
+
+    def test_avaliar_caixa_com_caixa_extra_combo_aprovado_e_reprovado(self):
+        precos_map = {
+            "jogo caro": {"jogo": "Jogo Caro", "preco": 400.0, "loja": "L1", "url": "https://ex/caro"},
+            "jogo piso baixo": {"jogo": "Jogo Piso Baixo", "preco": 80.0, "loja": "L2", "url": "https://ex/baixo"},
+            "extra forte": {"jogo": "Extra Forte", "preco": 300.0, "loja": "L3", "url": "https://ex/ef"},
+            "extra medio": {"jogo": "Extra Medio", "preco": 100.0, "loja": "L4", "url": "https://ex/em"},
+            "extra fraco": {"jogo": "Extra Fraco", "preco": 20.0, "loja": "L5", "url": "https://ex/efr"},
+        }
+        # Caixa 1: R$ 200, compre 2 -> +1 extra.
+        # Avulsa: média 240 > 200, mas menor 80 < 100 -> REPROVA avulsa.
+        # Combo 2x (custo 400): média total = 2*240 + 200 = 680 (340/caixa);
+        # piso = 2*80 + 100 = 260 >= 200 (50% de 400) -> APROVA no combo!
+        cx_combo_ok = nerdolada_caixas.CaixaPremiada(
+            nome="Especial 200 Combo OK",
+            slug="esp-200-ok",
+            url="https://ex/esp-200-ok",
+            preco_brl=200.0,
+            tem_jogo_extra=True,
+            jogos=["Jogo Caro", "Jogo Piso Baixo"],
+            caixa_extra_qtd_compra=2,
+            caixa_extra_qtd_ganha=1,
+            jogos_caixa_extra=["Extra Forte", "Extra Medio"],
+        )
+        # Caixa 2: R$ 200, compre 2 -> +1 extra com piso muito baixo (2*80 + 20 = 180 < 200) -> REPROVA no combo!
+        # Também inclui prêmio em Nerdoletas (100 NL * 0.30 = R$ 30) e jogo sem preço (R$ 0,00) numa 3ª caixa.
+        cx_combo_ruim = nerdolada_caixas.CaixaPremiada(
+            nome="Especial 200 Piso Baixo",
+            slug="esp-200-ruim",
+            url="https://ex/esp-200-ruim",
+            preco_brl=200.0,
+            tem_jogo_extra=True,
+            jogos=["Jogo Caro", "Jogo Piso Baixo"],
+            caixa_extra_qtd_compra=2,
+            caixa_extra_qtd_ganha=1,
+            jogos_caixa_extra=["Extra Forte", "Extra Fraco"],
+        )
+        cx_extra_nl_sem_preco = nerdolada_caixas.CaixaPremiada(
+            nome="Especial Extra NL",
+            slug="esp-extra-nl",
+            url="https://ex/esp-extra-nl",
+            preco_brl=100.0,
+            tem_jogo_extra=True,
+            jogos=["Jogo Caro", "Jogo Piso Baixo"],
+            caixa_extra_qtd_compra=2,
+            caixa_extra_qtd_ganha=1,
+            jogos_caixa_extra=["200 Nerdoletas", "Extra Desconhecido"],
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            caixas_csv = tmp_path / "caixas.csv"
+            resumo_csv = tmp_path / "resumo.csv"
+            res = nerdolada_caixas.avaliar_caixas_premiadas(
+                [cx_combo_ok, cx_combo_ruim, cx_extra_nl_sem_preco],
+                precos_map=precos_map,
+                consultar_faltantes=False,
+                caminho_csv=caixas_csv,
+                caminho_resumo_csv=resumo_csv,
+                brl_por_nerdoleta=0.30,
+            )
+            por_slug = {r["slug"]: r for r in res}
+
+            r_ok = por_slug["esp-200-ok"]
+            self.assertFalse(r_ok["vale_a_pena"])
+            ex_ok = r_ok["caixa_extra"]
+            self.assertIsNotNone(ex_ok)
+            self.assertTrue(ex_ok["combo_vale_a_pena"])
+            self.assertAlmostEqual(ex_ok["combo_custo_brl"], 400.0, places=2)
+            self.assertAlmostEqual(ex_ok["combo_media_total_brl"], 680.0, places=2)
+            self.assertAlmostEqual(ex_ok["combo_media_por_caixa_brl"], 340.0, places=2)
+            self.assertAlmostEqual(ex_ok["combo_piso_total_brl"], 260.0, places=2)
+            # 8 combinações equiprováveis: apenas (80,80,100)=260 fica <= 400 -> 7/8 = 87.5% > 400 e 0% < 200
+            self.assertAlmostEqual(ex_ok["combo_chance_acima_custo_pct"], 87.5, places=2)
+            self.assertAlmostEqual(ex_ok["combo_chance_abaixo_metade_pct"], 0.0, places=2)
+
+            r_ruim = por_slug["esp-200-ruim"]
+            ex_ruim = r_ruim["caixa_extra"]
+            self.assertFalse(ex_ruim["combo_vale_a_pena"])
+            self.assertAlmostEqual(ex_ruim["combo_piso_total_brl"], 180.0, places=2)
+            # (80,80,20)=180 < 200 -> 1/8 = 12.5% abaixo de 50%
+            self.assertAlmostEqual(ex_ruim["combo_chance_abaixo_metade_pct"], 12.5, places=2)
+
+            r_nl = por_slug["esp-extra-nl"]
+            ex_nl = r_nl["caixa_extra"]
+            precos_ex_nl = {j["jogo"]: j["preco_brl"] for j in ex_nl["jogos_detalhe"]}
+            self.assertAlmostEqual(precos_ex_nl["200 Nerdoletas"], 60.0, places=2)
+            self.assertEqual(precos_ex_nl["Extra Desconhecido"], 0.0)
+            self.assertEqual(ex_nl["jogos_sem_preco"], ["Extra Desconhecido"])
+
+            # Verifica colunas gravadas nos CSVs
+            with caixas_csv.open(encoding="utf-8", newline="") as f:
+                rows_j = list(csv.DictReader(f))
+            self.assertTrue(any(r["origem_pool"] == "extra" and r["jogo"] == "Extra Forte" for r in rows_j))
+            with resumo_csv.open(encoding="utf-8", newline="") as f:
+                rows_r = {r["slug"]: r for r in csv.DictReader(f)}
+            self.assertEqual(rows_r["esp-200-ok"]["combo_vale_a_pena"], "sim")
+            self.assertEqual(rows_r["esp-200-ruim"]["combo_vale_a_pena"], "nao")
+
+    def test_painel_analise_ia_e_outliers_caixa_extra(self):
+        import alerta_outliers
+        import analise_ia
+
+        caixa_combo_only = {
+            "caixa": "Especial de 200",
+            "slug": "custom-especial-de-200",
+            "url_caixa": "https://nerdolada/esp-200",
+            "preco_caixa_brl": 200.0,
+            "jogos_total": 2,
+            "jogos_com_preco": 2,
+            "jogos_sem_preco": [],
+            "media_brl": 240.0,
+            "mediana_brl": 240.0,
+            "chance_acima_preco_pct": 50.0,
+            "jogos_acima_preco": 1,
+            "jogos_base_calculo": 2,
+            "menor_jogo": "Jogo Piso Baixo",
+            "menor_preco_brl": 80.0,
+            "maior_jogo": "Jogo Caro",
+            "maior_preco_brl": 400.0,
+            "vale_a_pena": False,
+            "motivo_veredito": "Média R$ 240,00 > R$ 200,00 | Menor jogo < 50%",
+            "jogos_detalhe": [
+                {"jogo": "Jogo Piso Baixo", "preco_brl": 80.0, "loja": "L1", "url": "https://ex/1"},
+                {"jogo": "Jogo Caro", "preco_brl": 400.0, "loja": "L2", "url": "https://ex/2"},
+            ],
+            "caixa_extra": {
+                "qtd_compra": 2,
+                "qtd_ganha": 1,
+                "mesmo_pool": False,
+                "jogos_total": 2,
+                "jogos_com_preco": 1,
+                "jogos_sem_preco": ["Extra Sem Preco"],
+                "media_brl": 200.0,
+                "mediana_brl": 200.0,
+                "menor_jogo": "Extra Sem Preco",
+                "menor_preco_brl": 100.0,
+                "maior_jogo": "Clank!: Catacombs",
+                "maior_preco_brl": 500.0,
+                "jogos_detalhe": [
+                    {"jogo": "Clank!: Catacombs", "preco_brl": 500.0, "loja": "Asmodee", "url": "https://ex/clank"},
+                    {"jogo": "Extra Sem Preco", "preco_brl": 0.0, "loja": "Sem preço", "url": "", "sem_preco": True},
+                ],
+                "combo_custo_brl": 400.0,
+                "combo_media_total_brl": 680.0,
+                "combo_media_por_caixa_brl": 340.0,
+                "combo_diferenca_media_brl": 280.0,
+                "combo_piso_total_brl": 260.0,
+                "combo_piso_por_caixa_brl": 130.0,
+                "combo_chance_acima_custo_pct": 87.5,
+                "combo_chance_abaixo_metade_pct": 0.0,
+                "combo_criterio_media_ok": True,
+                "combo_criterio_minimo_ok": True,
+                "combo_vale_a_pena": True,
+                "combo_motivo_veredito": "Média combo R$ 680,00 (R$ 340,00/caixa) > R$ 400,00 | Piso combo R$ 260,00 >= 50% (R$ 200,00)",
+            },
+        }
+        resumo = {"caixas_premiadas": [caixa_combo_only], "linhas": []}
+
+        # Painel HTML exibe badge VALE NO COMBO, gráfico extra, link e contabiliza sem preço extra
+        html_out = painel_html.montar_painel_html(resumo)
+        self.assertIn("VALE NO COMBO (2x)", html_out)
+        self.assertIn("1 VALE NO COMBO", html_out)
+        self.assertIn("Combo 2x &rarr; +1 Caixa Extra", html_out)
+        self.assertIn("Distribuição da Caixa Extra (2 jogos)", html_out)
+        self.assertIn("href='https://ex/clank'", html_out)
+        self.assertIn("Extra Sem Preco*", html_out)
+        self.assertIn("1/4", html_out)  # 1 prioritário sem preço de 4 jogos (2 principais + 2 extras)
+
+        # Análise IA (prompt + heurística) inclui métricas do combo
+        ctx = analise_ia._montar_contexto_prompt(resumo)
+        self.assertIn("Combo 2x (+1 Caixa Extra) [COMBO VALE A PENA]", ctx)
+        self.assertIn("P(>pago)=87.5%", ctx)
+        pontos_h = analise_ia.gerar_analise_heuristica(resumo)
+        self.assertTrue(any("Combo 2x" in p and "Especial de 200" in p for p in pontos_h))
+
+        # Outliers: emite CAIXA (COMBO 2x) quando avulsa não passa mas combo é outlier
+        outliers = alerta_outliers.detectar_outliers(resumo)
+        self.assertEqual(len(outliers), 1)
+        self.assertEqual(outliers[0]["tipo"], "CAIXA (COMBO 2x)")
+        self.assertEqual(outliers[0]["chave"], "caixa_combo:especial de 200")
+
+        # Quando avulsa TAMBÉM é outlier, não duplica entrada (enriquece a mesma)
+        caixa_ambas = dict(caixa_combo_only, vale_a_pena=True, media_brl=320.0, chance_acima_preco_pct=80.0)
+        outliers_ambas = alerta_outliers.detectar_outliers({"caixas_premiadas": [caixa_ambas]})
+        self.assertEqual(len(outliers_ambas), 1)
+        self.assertEqual(outliers_ambas[0]["tipo"], "CAIXA")
+        self.assertIn("Combo 2x (+1 extra)", outliers_ambas[0]["detalhe"])
+
+    def test_executar_coleta_inclui_jogos_caixa_extra_nos_monitorados(self):
+        import executar
+
+        cx = nerdolada_caixas.CaixaPremiada(
+            nome="Especial de 200",
+            slug="custom-especial-de-200",
+            url="https://nerdolada/esp-200",
+            preco_brl=200.0,
+            jogos=["Rebirth", "100 Nerdoletas"],
+            caixa_extra_qtd_compra=2,
+            jogos_caixa_extra=["Clank!: Catacombs", "Rebirth", "200 Nerdoletas"],
+        )
+        capturado: dict[str, list[str]] = {}
+
+        def _fake_sync(nomes, chaves_colecao=None, nomes_obrigatorios=None, **kwargs):
+            capturado["nomes"] = list(nomes)
+            capturado["obrigatorios"] = list(nomes_obrigatorios or [])
+            return [{"nome": n, "url": None} for n in nomes], len(nomes)
+
+        with mock.patch.object(executar, "_arquivo_esta_fresco", return_value=False), \
+             mock.patch.object(executar, "LUDOPEDIA_ACCESS_TOKEN", ""), \
+             mock.patch.object(executar, "carregar_colecao_csv", return_value=([], set(), set())), \
+             mock.patch.object(executar, "executar_coleta_trocas", return_value=[]), \
+             mock.patch.object(executar, "executar_coleta_leiloes", return_value=[]), \
+             mock.patch.object(executar, "coletar_caixas_premiadas", return_value=[cx]), \
+             mock.patch.object(executar, "sincronizar_jogos_py", side_effect=_fake_sync), \
+             mock.patch.object(executar, "executar_monitoramento", return_value=None), \
+             mock.patch.object(executar, "gerar_comparacao_unificada", return_value={"linhas": [], "alertas_reais": [], "alertas_nerdoletas": [], "oportunidades_desejos": [], "total_tenho": 0, "total_favoritos": 0, "total_desejos": 0, "total_colecao": 0, "filtrados_colecao": 0, "mediana_brl_nl": None}), \
+             mock.patch.object(executar, "imprimir_resumo_unificado", return_value=None), \
+             mock.patch.object(executar, "avaliar_caixas_premiadas", return_value=[]), \
+             mock.patch.object(executar, "imprimir_resumo_caixas", return_value=None):
+            executar.executar_tudo(
+                sem_nerdopedia=True,
+                sem_painel=True,
+                sem_outliers_email=True,
+            )
+
+        self.assertEqual(capturado["obrigatorios"], ["Rebirth", "Clank!: Catacombs"])
+        self.assertIn("Clank!: Catacombs", capturado["nomes"])
+        self.assertNotIn("200 Nerdoletas", capturado["nomes"])
+
     def test_alerta_outliers_deteccao_e_deduplicacao(self):
         import alerta_outliers
 

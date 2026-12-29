@@ -67,33 +67,78 @@ def detectar_outliers(resumo: dict) -> list[dict]:
     outliers: list[dict] = []
     mediana_nl = resumo.get("mediana_brl_nl")
 
-    # 1) Caixas Premiadas muito vantajosas
+    # 1) Caixas Premiadas muito vantajosas (avulsa e/ou combo com Caixa Extra)
     for c in resumo.get("caixas_premiadas") or []:
-        if not c.get("vale_a_pena"):
-            continue
-        preco = float(c.get("preco_caixa_brl") or 0)
-        media = float(c.get("media_brl") or 0)
-        chance = c.get("chance_acima_preco_pct")
-        if preco <= 0 or media <= 0:
-            continue
-        razao = media / preco
-        eh_outlier = (razao >= OUTLIER_CAIXA_MEDIA_MULT) or (
-            chance is not None and float(chance) >= OUTLIER_CAIXA_CHANCE_PCT
-        )
-        if eh_outlier:
-            ganho_pct = (razao - 1.0) * 100.0
-            chance_txt = f" · {float(chance):.1f}% chance > pago" if chance is not None else ""
-            outliers.append(
-                {
-                    "chave": f"caixa:{chave_canonica_jogo(str(c.get('caixa') or ''))}",
-                    "tipo": "CAIXA",
-                    "titulo": str(c.get("caixa") or ""),
-                    "valor_num": preco,
-                    "valor_txt": f"{_fmt_brl(preco)} (média {_fmt_brl(media)})",
-                    "detalhe": f"+{ganho_pct:.0f}% sobre o valor pago{chance_txt}",
-                    "url": str(c.get("url_caixa") or PAINEL_PUBLIC_URL),
-                }
-            )
+        avulsa_outlier = None
+        if c.get("vale_a_pena"):
+            preco = float(c.get("preco_caixa_brl") or 0)
+            media = float(c.get("media_brl") or 0)
+            chance = c.get("chance_acima_preco_pct")
+            if preco > 0 and media > 0:
+                razao = media / preco
+                eh_outlier = (razao >= OUTLIER_CAIXA_MEDIA_MULT) or (
+                    chance is not None and float(chance) >= OUTLIER_CAIXA_CHANCE_PCT
+                )
+                if eh_outlier:
+                    ganho_pct = (razao - 1.0) * 100.0
+                    chance_txt = (
+                        f" · {float(chance):.1f}% chance > pago"
+                        if chance is not None
+                        else ""
+                    )
+                    avulsa_outlier = {
+                        "chave": f"caixa:{chave_canonica_jogo(str(c.get('caixa') or ''))}",
+                        "tipo": "CAIXA",
+                        "titulo": str(c.get("caixa") or ""),
+                        "valor_num": preco,
+                        "valor_txt": f"{_fmt_brl(preco)} (média {_fmt_brl(media)})",
+                        "detalhe": f"+{ganho_pct:.0f}% sobre o valor pago{chance_txt}",
+                        "url": str(c.get("url_caixa") or PAINEL_PUBLIC_URL),
+                    }
+                    outliers.append(avulsa_outlier)
+
+        extra = c.get("caixa_extra")
+        if isinstance(extra, dict) and extra.get("combo_vale_a_pena"):
+            custo_combo = float(extra.get("combo_custo_brl") or 0)
+            media_combo = float(extra.get("combo_media_total_brl") or 0)
+            chance_combo = extra.get("combo_chance_acima_custo_pct")
+            qtd_c = int(extra.get("qtd_compra") or 0)
+            qtd_g = int(extra.get("qtd_ganha") or 1)
+            if custo_combo > 0 and media_combo > 0 and qtd_c > 0:
+                razao_combo = media_combo / custo_combo
+                eh_outlier_combo = (razao_combo >= OUTLIER_CAIXA_MEDIA_MULT) or (
+                    chance_combo is not None
+                    and float(chance_combo) >= OUTLIER_CAIXA_CHANCE_PCT
+                )
+                if eh_outlier_combo:
+                    ganho_combo_pct = (razao_combo - 1.0) * 100.0
+                    chance_combo_txt = (
+                        f" · {float(chance_combo):.1f}% chance > pago"
+                        if chance_combo is not None
+                        else ""
+                    )
+                    if avulsa_outlier is not None:
+                        avulsa_outlier["detalhe"] += (
+                            f" · Combo {qtd_c}x (+{qtd_g} extra): "
+                            f"+{ganho_combo_pct:.0f}% média{chance_combo_txt}"
+                        )
+                    else:
+                        outliers.append(
+                            {
+                                "chave": f"caixa_combo:{chave_canonica_jogo(str(c.get('caixa') or ''))}",
+                                "tipo": f"CAIXA (COMBO {qtd_c}x)",
+                                "titulo": str(c.get("caixa") or ""),
+                                "valor_num": custo_combo,
+                                "valor_txt": (
+                                    f"{_fmt_brl(custo_combo)} "
+                                    f"({qtd_c}x → +{qtd_g} extra, média {_fmt_brl(media_combo)})"
+                                ),
+                                "detalhe": (
+                                    f"+{ganho_combo_pct:.0f}% sobre o valor pago{chance_combo_txt}"
+                                ),
+                                "url": str(c.get("url_caixa") or PAINEL_PUBLIC_URL),
+                            }
+                        )
 
     # 2) Nerdoletas (trocas + leilões <= 24h com vantagem excepcional)
     for r in resumo.get("alertas_nerdoletas") or []:
